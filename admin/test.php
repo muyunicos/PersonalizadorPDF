@@ -107,7 +107,7 @@ $token_ia_configurado = trim((string)($config_ia['token'] ?? '')) !== '';
     </p>
     <hr>
     <h3>Procesamiento de tareas en PC</h3>
-    <p class="description">La PC procesa siempre en este orden: quitar fondo y despues escalar. Las opciones que omitas en el JSON se completan con los valores predeterminados del servicio.</p>
+    <p class="description">La PC procesa siempre en este orden: quitar fondo y despues escalar. Las opciones que omitas en el JSON se completan con los valores predeterminados del servicio. WordPress convierte las imagenes a WebP antes de enviarlas y rechaza respuestas que no sean WebP; el tunel debe apuntar al listener actualizado.</p>
     <p class="description">La primera prueba de cada modelo puede tardar mas al cargarlo. Usa solo imagenes de prueba no sensibles.</p>
     <div class="ec-pc-pestanas" role="tablist" aria-label="Opciones de procesamiento">
         <button type="button" class="button ec-pc-pestana ec-pc-pestana-activa" role="tab"

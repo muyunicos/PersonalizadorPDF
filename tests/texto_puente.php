@@ -22,7 +22,7 @@ if (PHP_SAPI !== 'cli') {
  *    carrito | minimos | pool* | overrides | sesion | conciliacion | completados | mockups* |
  *    mockup_foto | mockup_foto_baja | mockup_foto_ajax | desactivar |
  *    reanalizar | envoltura_op | reemplazo | borrado | campo_global | campo_subida | pool_concurrente |
- *    conexion_pc | redimensionar_pc | redimensionar_pc_anime | pipeline_pc | pipeline_pc_inpainting | pipeline_pc_inpainting_invalida | pipeline_pc_sin_predeterminados | pipeline_pc_invalida | ia_config | ia_config_locar | ia_config_invalida | ia_config_host_obsoleto`
+ *    conexion_pc | redimensionar_pc | redimensionar_pc_anime | pipeline_pc | pipeline_pc_webp_invalida | pipeline_pc_inpainting | pipeline_pc_inpainting_invalida | pipeline_pc_sin_predeterminados | pipeline_pc_invalida | ia_config | ia_config_locar | ia_config_invalida | ia_config_host_obsoleto`
  */
 
 $fase = isset($argv[1]) ? $argv[1] : 'setup';
@@ -932,6 +932,7 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
         case 'redimensionar_pc':
         case 'redimensionar_pc_anime':
         case 'pipeline_pc':
+        case 'pipeline_pc_webp_invalida':
         case 'pipeline_pc_inpainting':
         case 'pipeline_pc_inpainting_invalida':
         case 'pipeline_pc_sin_predeterminados':
@@ -966,6 +967,12 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
                     && strpos((string)($json['data'] ?? ''), 'WebP valido') !== false);
                 break;
             }
+            if ($fase === 'pipeline_pc_webp_invalida') {
+                check('cadena IA: rechaza una salida PNG', is_array($json)
+                    && $json['success'] === false
+                    && strpos((string)($json['data'] ?? ''), 'WebP valido') !== false);
+                break;
+            }
             if ($fase === 'pipeline_pc_inpainting') {
                 $pipeline = json_decode((string)($remota['args']['headers']['X-PMU-Pipeline'] ?? ''), true);
                 $salida = base64_decode((string)($resultado['imagen_base64'] ?? ''), true);
@@ -979,8 +986,12 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
                     && ($remota['args']['headers']['X-PMU-Token'] ?? '') === 'test-pmu-ai-token-0123456789abcdef0123456789abcdef'
                     && is_array($pipeline) && ($pipeline['tareas'][0]['tipo'] ?? '') === 'rellenar_huecos'
                     && count($pipeline['tareas']) === 1);
-                check('inpainting PC: bytes WebP de entrada intactos',
-                    ($remota['args']['body'] ?? '') === ($GLOBALS['test_inpainting_entrada'] ?? ''));
+                $entradaRemota = (string)($remota['args']['body'] ?? '');
+                $infoEntrada = $entradaRemota !== '' ? getimagesizefromstring($entradaRemota) : false;
+                check('inpainting PC: el cuerpo remoto es WebP y conserva dimensiones',
+                    substr($entradaRemota, 0, 4) === 'RIFF' && substr($entradaRemota, 8, 4) === 'WEBP'
+                    && is_array($infoEntrada) && ($infoEntrada['mime'] ?? '') === 'image/webp'
+                    && (int)$infoEntrada[0] === 16 && (int)$infoEntrada[1] === 12);
                 check('inpainting PC: exige WebP opaco de salida del mismo tamaño',
                     is_string($salida) && substr($salida, 0, 4) === 'RIFF'
                     && substr($salida, 8, 4) === 'WEBP'
@@ -1021,8 +1032,8 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
                     && ($remota['args']['headers']['X-PMU-Token'] ?? '') === 'test-pmu-ai-token-0123456789abcdef0123456789abcdef'
                     && (int)($remota['args']['timeout'] ?? 0) === 180
                     && strlen((string)($remota['args']['body'] ?? '')) > 0);
-                check('cadena IA: PNG y resumen de resultado al navegador',
-                    ($resultado['nombre'] ?? '') === 'prueba-pc-cadena-320x180.png'
+                check('cadena IA: WebP y resumen de resultado al navegador',
+                    ($resultado['nombre'] ?? '') === 'prueba-pc-cadena-320x180.webp'
                     && strpos((string)($resultado['detalle'] ?? ''), 'Detectado: grafica (ambiguo)') !== false
                     && strpos((string)($resultado['detalle'] ?? ''), 'Modelo rembg: BiRefNet General') !== false
                     && strpos((string)($resultado['detalle'] ?? ''), 'Postproceso de mascara') !== false
@@ -1032,7 +1043,13 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
                     && strpos((string)($resultado['detalle'] ?? ''), 'Alfa: Anime') !== false
                     && strpos((string)($resultado['detalle'] ?? ''), 'Eliminacion de fondo rechazada; se conserva la imagen original') !== false
                     && strpos((string)($resultado['detalle'] ?? ''), 'Tiempo IA: 12,3 s') !== false
-                    && substr((string)base64_decode((string)($resultado['imagen_base64'] ?? ''), true), 0, 4) === "\x89PNG");
+                    && ($resultado['mime'] ?? '') === 'image/webp'
+                    && substr((string)base64_decode((string)($resultado['imagen_base64'] ?? ''), true), 0, 4) === 'RIFF'
+                    && substr((string)base64_decode((string)($resultado['imagen_base64'] ?? ''), true), 8, 4) === 'WEBP'
+                    && ($remota['args']['headers']['Content-Type'] ?? '') === 'image/webp'
+                    && ($remota['args']['headers']['Accept'] ?? '') === 'image/webp'
+                    && substr((string)($remota['args']['body'] ?? ''), 0, 4) === 'RIFF'
+                    && substr((string)($remota['args']['body'] ?? ''), 8, 4) === 'WEBP');
             } else {
                 check('redimensionar PC: envia al endpoint correcto',
                     ($remota['url'] ?? '') === 'https://ai.loc.ar/redimensionar');
@@ -1042,11 +1059,17 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
                     && ($remota['args']['headers']['X-PMU-Modo'] ?? '') === $modo_prueba
                     && ($remota['args']['headers']['X-PMU-Token'] ?? '') === 'test-pmu-ai-token-0123456789abcdef0123456789abcdef'
                     && (int)($remota['args']['timeout'] ?? 0) === 120
-                    && strlen((string)($remota['args']['body'] ?? '')) > 0);
-                check('redimensionar PC: PNG devuelto al navegador',
-                    ($resultado['nombre'] ?? '') === 'prueba-pc-' . $modo_prueba . '-320x180.png'
+                    && ($remota['args']['headers']['Content-Type'] ?? '') === 'image/webp'
+                    && ($remota['args']['headers']['Accept'] ?? '') === 'image/webp'
+                    && substr((string)($remota['args']['body'] ?? ''), 0, 4) === 'RIFF'
+                    && substr((string)($remota['args']['body'] ?? ''), 8, 4) === 'WEBP');
+                $bytesNavegador = (string)base64_decode((string)($resultado['imagen_base64'] ?? ''), true);
+                check('redimensionar PC: WebP devuelto al navegador',
+                    ($resultado['nombre'] ?? '') === 'prueba-pc-' . $modo_prueba . '-320x180.webp'
                     && strpos((string)($resultado['detalle'] ?? ''), $modelo_prueba) !== false
-                    && substr((string)base64_decode((string)($resultado['imagen_base64'] ?? ''), true), 0, 4) === "\x89PNG");
+                    && ($resultado['mime'] ?? '') === 'image/webp'
+                    && substr($bytesNavegador, 0, 4) === 'RIFF'
+                    && substr($bytesNavegador, 8, 4) === 'WEBP');
             }
             break;
         case 'subir_conflicto':
@@ -4952,6 +4975,7 @@ switch ($fase) {
     case 'redimensionar_pc':
     case 'redimensionar_pc_anime':
     case 'pipeline_pc':
+    case 'pipeline_pc_webp_invalida':
     case 'pipeline_pc_inpainting':
     case 'pipeline_pc_inpainting_invalida':
     case 'pipeline_pc_sin_predeterminados':
@@ -4979,7 +5003,6 @@ switch ($fase) {
             }
             $temporal = $testBase . '/prueba-inpainting.webp';
             file_put_contents($temporal, $bytesEntrada);
-            $GLOBALS['test_inpainting_entrada'] = $bytesEntrada;
             $_FILES = [
                 'imagen' => [
                     'name' => 'lienzo.webp', 'type' => 'image/webp', 'tmp_name' => $temporal,
@@ -5012,11 +5035,16 @@ switch ($fase) {
             $p->handle_redimensionar_pc();
             break;
         }
-        $esPipeline = in_array($fase, ['pipeline_pc', 'pipeline_pc_sin_predeterminados', 'pipeline_pc_invalida'], true);
+        $esPipeline = in_array($fase, ['pipeline_pc', 'pipeline_pc_webp_invalida', 'pipeline_pc_sin_predeterminados', 'pipeline_pc_invalida'], true);
         $pipelineInvalida = $fase === 'pipeline_pc_invalida';
         $modoPrueba = $fase === 'redimensionar_pc_anime' ? 'anime' : 'foto';
         $temporal = $testBase . '/prueba-redimensionar.png';
-        file_put_contents($temporal, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mNk+M/wHwAF/gL+zT7Y5QAAAABJRU5ErkJggg=='));
+        $imagenEntrada = imagecreatetruecolor(16, 12);
+        $colorEntrada = imagecolorallocate($imagenEntrada, 70, 110, 150);
+        imagefill($imagenEntrada, 0, 0, $colorEntrada);
+        ob_start();
+        imagepng($imagenEntrada);
+        file_put_contents($temporal, (string)ob_get_clean());
         $_FILES = [
             'imagen' => [
                 'name' => 'prueba.png', 'type' => 'image/png', 'tmp_name' => $temporal,
@@ -5058,9 +5086,18 @@ switch ($fase) {
             'url' => 'https://ai.loc.ar',
             'token' => 'test-pmu-ai-token-0123456789abcdef0123456789abcdef',
         ];
+        $imagenSalida = imagecreatetruecolor(320, 180);
+        $colorWebp = imagecolorallocate($imagenSalida, 110, 140, 180);
+        imagefill($imagenSalida, 0, 0, $colorWebp);
+        ob_start();
+        imagewebp($imagenSalida, null, 92);
+        $bytesSalida = (string)ob_get_clean();
+        if ($fase === 'pipeline_pc_webp_invalida') {
+            $bytesSalida = \ExtractCorel\Engine\PngWriter::bytes(320, 180);
+        }
         $GLOBALS['test_remote_post_respuesta'] = [
             'response' => ['code' => 200],
-            'body' => \ExtractCorel\Engine\PngWriter::bytes(320, 180),
+            'body' => $bytesSalida,
             'headers' => $esPipeline ? [
                 'x-pmu-resultado' => json_encode([
                     'modo' => 'automatico',
@@ -5083,7 +5120,7 @@ switch ($fase) {
             ] : [],
         ];
         $_REQUEST = $_POST;
-        $p->handle_redimensionar_pc(); // exit en responder(JSON con PNG)
+        $p->handle_redimensionar_pc(); // exit en responder(JSON con WebP)
         break;
 
     case 'subir_conflicto':

@@ -308,11 +308,14 @@ El plugin NO conoce los internos de TextMuy. Consume un contrato público:
    `personalizador_pdf_smoke_ultimo` (option) y avisa si la versión instalada cambió
    desde la última corrida: sirve como control post-deploy (el webhook de Hostinger solo
    sube archivos, no ejecuta nada). No usa `exec()` ni modifica datos. La tarjeta
-   **Inpainting** reutiliza `SelectorPMU` solo para pruebas: envía al endpoint local
-   `/procesar` la tarea aislada `rellenar_huecos` con un WebP transparente y espera un
-   WebP opaco de las mismas dimensiones. El servicio interpreta el alpha no opaco como
-   mascara de relleno; el navegador verifica que la salida sea opaca. No participa del
-   flujo del comprador; el servicio local debe implementar esa tarea.
+   Las llamadas de imagen de WordPress convierten la entrada a WebP y exigen WebP de
+   salida; `/health` y `/preferencias` conservan JSON. El cliente Windows local sigue
+   usando el listener PNG separado. Para activar el contrato del túnel hay que apuntar
+   Cloudflare al listener WebP (8766) despues de desplegar el plugin; `config.yml` aun no
+   se cambia. **Inpainting** reutiliza `SelectorPMU` solo para pruebas: envía la tarea
+   aislada `rellenar_huecos` con un WebP transparente y espera un WebP opaco de las mismas
+   dimensiones. El servicio interpreta el alpha no opaco como mascara de relleno; el
+   navegador verifica que la salida sea opaca. No participa del flujo del comprador.
 4. **Manejo de estados**:
   - Sobrescribir un PDF borra sus datos, imágenes y salida previas.
   - Grupos sin imagen asignada mantienen su transparencia original (el resumen avisa).

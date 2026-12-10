@@ -4350,6 +4350,27 @@ class Personalizador_PDF_Plugin
             . '. Salida: ' . $ancho . ' x ' . $alto . ' px.';
     }
 
+    private function codificar_webp_pc($bytes)
+    {
+        if (!function_exists('imagecreatefromstring') || !function_exists('imagewebp')) {
+            throw new RuntimeException('El hosting requiere GD con soporte WebP para comunicarse con el servicio IA.');
+        }
+        $imagen = @imagecreatefromstring($bytes);
+        if (!$imagen) {
+            throw new RuntimeException('No se pudo decodificar la imagen para convertirla a WebP.');
+        }
+        imagealphablending($imagen, false);
+        imagesavealpha($imagen, true);
+        ob_start();
+        $codificada = imagewebp($imagen, null, 92);
+        $webp = (string)ob_get_clean();
+        unset($imagen);
+        if (!$codificada || substr($webp, 0, 4) !== 'RIFF' || substr($webp, 8, 4) !== 'WEBP') {
+            throw new RuntimeException('GD no pudo generar una imagen WebP valida.');
+        }
+        return $webp;
+    }
+
     /** Pruebas admin-post del servicio local: imagen temporal, sin persistir datos. */
     public function handle_redimensionar_pc()
     {
@@ -4394,17 +4415,26 @@ class Personalizador_PDF_Plugin
         }
         $anchoEntrada = is_array($info) ? (int)$info[0] : 0;
         $altoEntrada = is_array($info) ? (int)$info[1] : 0;
-        if ($esInpainting && ($mime !== 'image/webp' || $anchoEntrada < 1 || $altoEntrada < 1
-            || $anchoEntrada > 3000 || $altoEntrada > 3000 || $anchoEntrada * $altoEntrada > 9000000)) {
-            $this->responder(false, [], 'El lienzo para inpainting debe ser WebP y medir hasta 3000 x 3000 px.');
+        if ($anchoEntrada < 1 || $altoEntrada < 1 || $anchoEntrada > 3200 || $altoEntrada > 3200
+            || $anchoEntrada * $altoEntrada > 30000000) {
+            $this->responder(false, [], 'La imagen debe medir hasta 3200 px por lado y 30 megapixeles.');
+        }
+        if ($esInpainting && ($anchoEntrada > 3000 || $altoEntrada > 3000
+            || $anchoEntrada * $altoEntrada > 9000000)) {
+            $this->responder(false, [], 'El lienzo para inpainting debe medir hasta 3000 x 3000 px y 9 megapixeles.');
         }
         $bytes = (string)@file_get_contents((string)$archivo['tmp_name']);
         if ($bytes === '') {
             $this->responder(false, [], 'No se pudo leer la imagen subida.');
         }
+        try {
+            $bytesWebp = $this->codificar_webp_pc($bytes);
+        } catch (RuntimeException $error) {
+            $this->responder(false, [], $error->getMessage());
+        }
         $headers = [
-            'Accept' => $esInpainting ? 'image/webp' : 'image/png',
-            'Content-Type' => $mime,
+            'Accept' => 'image/webp',
+            'Content-Type' => 'image/webp',
             'X-PMU-Token' => $config['token'],
         ];
         if ($esPipeline) {
@@ -4418,8 +4448,8 @@ class Personalizador_PDF_Plugin
             'timeout' => $esPipeline ? 180 : 120,
             'redirection' => 0,
             'headers' => $headers,
-            'body' => $bytes,
-            'limit_response_size' => $esInpainting ? 16 * 1024 * 1024 : 8 * 1024 * 1024,
+            'body' => $bytesWebp,
+            'limit_response_size' => 16 * 1024 * 1024,
         ]);
         if (is_wp_error($respuesta)) {
             $this->responder(false, [], 'No se pudo conectar con la PC: ' . $respuesta->get_error_message());
@@ -4441,26 +4471,24 @@ class Personalizador_PDF_Plugin
         $altoSalida = is_array($infoSalida) ? (int)$infoSalida[1] : 0;
         $esWebpSalida = substr($salida, 0, 4) === 'RIFF' && substr($salida, 8, 4) === 'WEBP'
             && is_array($infoSalida) && (string)($infoSalida['mime'] ?? '') === 'image/webp';
-        $esPngSalida = substr($salida, 0, 8) === "\x89PNG\r\n\x1a\n";
-        $salidaInvalida = !is_array($infoSalida) || $anchoSalida < 1 || $altoSalida < 1;
+        $salidaInvalida = !is_array($infoSalida) || $anchoSalida < 1 || $altoSalida < 1
+            || !$esWebpSalida;
         if ($esInpainting) {
-            $salidaInvalida = $salidaInvalida || !$esWebpSalida
+            $salidaInvalida = $salidaInvalida
                 || $anchoSalida !== $anchoEntrada || $altoSalida !== $altoEntrada;
         } else {
-            $salidaInvalida = $salidaInvalida || !$esPngSalida
+            $salidaInvalida = $salidaInvalida
                 || ($esPipeline && ($anchoSalida > 3000 || $altoSalida > 3000)) // 9 MP como maximo
                 || (!$esPipeline && ($anchoSalida !== $ancho || $altoSalida !== $alto));
         }
         if ($salidaInvalida) {
             $this->responder(false, [], $esInpainting
                 ? 'La PC no devolvio un WebP valido del mismo tamaño que el lienzo.'
-                : 'La PC no devolvio un PNG valido con las dimensiones solicitadas.');
+                : 'La PC no devolvio un WebP valido con las dimensiones solicitadas.');
         }
-        $limiteSalida = $esInpainting ? 16 * 1024 * 1024 : 8 * 1024 * 1024;
+        $limiteSalida = 16 * 1024 * 1024;
         if (strlen($salida) > $limiteSalida) {
-            $this->responder(false, [], $esInpainting
-                ? 'El WebP devuelto supera el limite de 16 MB para esta prueba.'
-                : 'El PNG devuelto supera el limite de 8 MB para esta prueba.');
+            $this->responder(false, [], 'El WebP devuelto supera el limite de 16 MB para esta prueba.');
         }
         if ($esPipeline) {
             $datosPipeline = json_decode((string)wp_remote_retrieve_header($respuesta, 'x-pmu-resultado'), true);
@@ -4469,19 +4497,19 @@ class Personalizador_PDF_Plugin
             }
             $nombreSalida = $esInpainting
                 ? 'prueba-pc-inpainting-' . $anchoSalida . 'x' . $altoSalida . '.webp'
-                : 'prueba-pc-cadena-' . $anchoSalida . 'x' . $altoSalida . '.png';
+                : 'prueba-pc-cadena-' . $anchoSalida . 'x' . $altoSalida . '.webp';
             $detalle = $this->detalle_pipeline_pc($datosPipeline, $anchoSalida, $altoSalida);
         } else {
             $nombreModo = $modo === 'foto' ? 'foto' : 'anime';
             $modelo = $modo === 'foto' ? 'realesr-general-x4v3' : 'RealESRGAN_x4plus_anime_6B';
-            $nombreSalida = 'prueba-pc-' . $nombreModo . '-' . $ancho . 'x' . $alto . '.png';
+            $nombreSalida = 'prueba-pc-' . $nombreModo . '-' . $ancho . 'x' . $alto . '.webp';
             $detalle = 'Superresolucion ' . $modelo . ' recibida: ' . $ancho . ' x ' . $alto . ' px.';
         }
         $this->responder(true, [
             'imagen_base64' => base64_encode($salida),
             'nombre' => $nombreSalida,
             'detalle' => $detalle,
-            'mime' => $esInpainting ? 'image/webp' : 'image/png',
+            'mime' => 'image/webp',
         ]);
     }
 
