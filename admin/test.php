@@ -262,6 +262,13 @@ $token_ia_configurado = trim((string)($config_ia['token'] ?? '')) !== '';
         <label>Alto del lienzo <input type="number" id="ec-inpainting-alto" min="64" max="3000" value="768"> px</label>
     </p>
     <p>
+        <label for="ec-inpainting-motor">Motor de relleno</label>
+        <select id="ec-inpainting-motor">
+            <option value="lama" selected>LaMa (rapido)</option>
+            <option value="mat">MAT (calidad para huecos grandes)</option>
+        </select>
+    </p>
+    <p>
         <label for="ec-inpainting-imagen">Imagen de prueba</label><br>
         <input type="file" id="ec-inpainting-imagen" accept="image/png,image/jpeg,image/gif,image/webp">
         <button type="button" class="button ec-inpainting-abrir">Acomodar en el lienzo</button>

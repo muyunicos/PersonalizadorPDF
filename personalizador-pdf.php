@@ -4130,7 +4130,7 @@ class Personalizador_PDF_Plugin
             $claves = [
                 'detectar' => ['tipo'],
                 'mejorar' => ['tipo', 'modelo', 'ancho', 'alto', 'alfa', 'si_categoria'],
-                'rellenar_huecos' => ['tipo'],
+                'rellenar_huecos' => ['tipo', 'motor'],
                 'quitar_fondo' => [
                     'tipo', 'motor', 'modelo', 'post_process_mask', 'alpha_matting',
                     'alpha_matting_foreground_threshold', 'alpha_matting_background_threshold',
@@ -4146,6 +4146,15 @@ class Personalizador_PDF_Plugin
                 }
             }
             $fila = ['tipo' => $tipo];
+            if ($tipo === 'rellenar_huecos') {
+                $motor = isset($tarea['motor'])
+                    ? sanitize_key((string)$tarea['motor'])
+                    : 'lama';
+                if (!in_array($motor, ['lama', 'mat'], true)) {
+                    $this->responder(false, [], 'El motor de inpainting debe ser lama o mat.');
+                }
+                $fila['motor'] = $motor;
+            }
             if ($tipo === 'quitar_fondo') {
                 $motor = null;
                 if (isset($tarea['motor']) || $tiene_predeterminados) {
@@ -4286,7 +4295,9 @@ class Personalizador_PDF_Plugin
                 } elseif ($estado === 'omitida') {
                     $partes[] = 'Relleno inpainting omitido';
                 } else {
-                    $partes[] = 'Relleno inpainting aplicado';
+                    $modelo = (string)($tarea['modelo'] ?? '');
+                    $partes[] = 'Relleno inpainting aplicado'
+                        . ($modelo !== '' ? ' (' . $modelo . ')' : '');
                 }
             } elseif (in_array($tipo, ['mejorar', 'quitar_fondo'], true)) {
                 $nombre = $tipo === 'mejorar' ? 'Mejora' : 'Eliminacion de fondo';

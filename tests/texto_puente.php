@@ -985,6 +985,7 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
                     && ($remota['args']['headers']['Accept'] ?? '') === 'image/webp'
                     && ($remota['args']['headers']['X-PMU-Token'] ?? '') === 'test-pmu-ai-token-0123456789abcdef0123456789abcdef'
                     && is_array($pipeline) && ($pipeline['tareas'][0]['tipo'] ?? '') === 'rellenar_huecos'
+                    && ($pipeline['tareas'][0]['motor'] ?? '') === 'mat'
                     && count($pipeline['tareas']) === 1);
                 $entradaRemota = (string)($remota['args']['body'] ?? '');
                 $infoEntrada = $entradaRemota !== '' ? getimagesizefromstring($entradaRemota) : false;
@@ -5014,7 +5015,7 @@ switch ($fase) {
                 '_wpnonce' => 'nonce',
                 'pipeline' => json_encode([
                     'modo' => 'manual',
-                    'tareas' => [['tipo' => 'rellenar_huecos']],
+                    'tareas' => [['tipo' => 'rellenar_huecos', 'motor' => 'mat']],
                 ]),
             ];
             $_REQUEST = $_POST;
@@ -5027,7 +5028,7 @@ switch ($fase) {
                 'body' => $bytesSalida,
                 'headers' => $fase === 'pipeline_pc_inpainting' ? [
                     'x-pmu-resultado' => json_encode([
-                        'tareas' => [['tipo' => 'rellenar_huecos', 'estado' => 'aplicada']],
+                        'tareas' => [['tipo' => 'rellenar_huecos', 'motor' => 'mat', 'modelo' => 'MAT', 'estado' => 'aplicada']],
                         'duracion_ms' => 1234,
                     ]),
                 ] : [],

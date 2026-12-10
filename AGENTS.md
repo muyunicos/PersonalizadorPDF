@@ -314,8 +314,10 @@ El plugin NO conoce los internos de TextMuy. Consume un contrato público:
    Cloudflare al listener WebP (8766) despues de desplegar el plugin; `config.yml` aun no
    se cambia. **Inpainting** reutiliza `SelectorPMU` solo para pruebas: envía la tarea
    aislada `rellenar_huecos` con un WebP transparente y espera un WebP opaco de las mismas
-   dimensiones. El servicio interpreta el alpha no opaco como mascara de relleno; el
-   navegador verifica que la salida sea opaca. No participa del flujo del comprador.
+   dimensiones. El motor se elige con `motor=lama|mat`; LaMa es el default rapido y MAT
+   usa recortes 512x512 para huecos grandes. El servicio interpreta el alpha no opaco
+   como mascara de relleno; el navegador verifica que la salida sea opaca. No participa
+   del flujo del comprador.
 4. **Manejo de estados**:
   - Sobrescribir un PDF borra sus datos, imágenes y salida previas.
   - Grupos sin imagen asignada mantienen su transparencia original (el resumen avisa).
