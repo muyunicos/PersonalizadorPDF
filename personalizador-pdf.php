@@ -4130,6 +4130,7 @@ class Personalizador_PDF_Plugin
             $claves = [
                 'detectar' => ['tipo'],
                 'mejorar' => ['tipo', 'modelo', 'ancho', 'alto', 'alfa', 'si_categoria'],
+                'rellenar_huecos' => ['tipo'],
                 'quitar_fondo' => [
                     'tipo', 'motor', 'modelo', 'post_process_mask', 'alpha_matting',
                     'alpha_matting_foreground_threshold', 'alpha_matting_background_threshold',
@@ -4279,6 +4280,14 @@ class Personalizador_PDF_Plugin
                     $partes[] = 'Detectado: ' . ($categoria === 'fotografia' ? 'fotografia' : 'grafica')
                         . (!empty($tarea['ambiguo']) ? ' (ambiguo)' : '');
                 }
+            } elseif ($tipo === 'rellenar_huecos') {
+                if ($estado === 'rechazada') {
+                    $partes[] = 'Relleno inpainting rechazado; se conserva la imagen original';
+                } elseif ($estado === 'omitida') {
+                    $partes[] = 'Relleno inpainting omitido';
+                } else {
+                    $partes[] = 'Relleno inpainting aplicado';
+                }
             } elseif (in_array($tipo, ['mejorar', 'quitar_fondo'], true)) {
                 $nombre = $tipo === 'mejorar' ? 'Mejora' : 'Eliminacion de fondo';
                 if ($tipo === 'quitar_fondo') {
@@ -4341,7 +4350,7 @@ class Personalizador_PDF_Plugin
             . '. Salida: ' . $ancho . ' x ' . $alto . ' px.';
     }
 
-    /** Prueba de superresolucion local: imagen temporal -> PNG, sin persistir datos. */
+    /** Pruebas admin-post del servicio local: imagen temporal, sin persistir datos. */
     public function handle_redimensionar_pc()
     {
         $this->seguridad('personalizador_pdf_redimensionar_pc');
@@ -4351,6 +4360,17 @@ class Personalizador_PDF_Plugin
         $pipeline = $esPipeline
             ? $this->validar_pipeline_pc((string)wp_unslash($_POST['pipeline']))
             : '';
+        $documentoPipeline = $esPipeline ? json_decode($pipeline, true) : [];
+        $tiposPipeline = array_values(array_map(
+            static function ($tarea) {
+                return is_array($tarea) ? (string)($tarea['tipo'] ?? '') : '';
+            },
+            (array)($documentoPipeline['tareas'] ?? [])
+        ));
+        $esInpainting = in_array('rellenar_huecos', $tiposPipeline, true);
+        if ($esInpainting && $tiposPipeline !== ['rellenar_huecos']) {
+            $this->responder(false, [], 'El relleno de huecos debe probarse como una tarea aislada.');
+        }
         $ancho = isset($_POST['ancho']) ? (int)$_POST['ancho'] : 0;
         $alto = isset($_POST['alto']) ? (int)$_POST['alto'] : 0;
         $modo = isset($_POST['modo']) ? sanitize_key((string)wp_unslash($_POST['modo'])) : '';
@@ -4372,12 +4392,18 @@ class Personalizador_PDF_Plugin
         if (!in_array($mime, ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], true)) {
             $this->responder(false, [], 'El archivo debe ser una imagen PNG, JPG, GIF o WebP valida.');
         }
+        $anchoEntrada = is_array($info) ? (int)$info[0] : 0;
+        $altoEntrada = is_array($info) ? (int)$info[1] : 0;
+        if ($esInpainting && ($mime !== 'image/webp' || $anchoEntrada < 1 || $altoEntrada < 1
+            || $anchoEntrada > 3000 || $altoEntrada > 3000 || $anchoEntrada * $altoEntrada > 9000000)) {
+            $this->responder(false, [], 'El lienzo para inpainting debe ser WebP y medir hasta 3000 x 3000 px.');
+        }
         $bytes = (string)@file_get_contents((string)$archivo['tmp_name']);
         if ($bytes === '') {
             $this->responder(false, [], 'No se pudo leer la imagen subida.');
         }
         $headers = [
-            'Accept' => 'image/png',
+            'Accept' => $esInpainting ? 'image/webp' : 'image/png',
             'Content-Type' => $mime,
             'X-PMU-Token' => $config['token'],
         ];
@@ -4393,7 +4419,7 @@ class Personalizador_PDF_Plugin
             'redirection' => 0,
             'headers' => $headers,
             'body' => $bytes,
-            'limit_response_size' => 8 * 1024 * 1024,
+            'limit_response_size' => $esInpainting ? 16 * 1024 * 1024 : 8 * 1024 * 1024,
         ]);
         if (is_wp_error($respuesta)) {
             $this->responder(false, [], 'No se pudo conectar con la PC: ' . $respuesta->get_error_message());
@@ -4413,21 +4439,37 @@ class Personalizador_PDF_Plugin
         $infoSalida = $salida !== '' ? @getimagesizefromstring($salida) : false;
         $anchoSalida = is_array($infoSalida) ? (int)$infoSalida[0] : 0;
         $altoSalida = is_array($infoSalida) ? (int)$infoSalida[1] : 0;
-        if (substr($salida, 0, 8) !== "\x89PNG\r\n\x1a\n" || !is_array($infoSalida)
-            || $anchoSalida < 1 || $altoSalida < 1
-            || ($esPipeline && ($anchoSalida > 3000 || $altoSalida > 3000)) // el area ya queda acotada por esos dos topes (9 MP)
-            || (!$esPipeline && ($anchoSalida !== $ancho || $altoSalida !== $alto))) {
-            $this->responder(false, [], 'La PC no devolvio un PNG valido con las dimensiones solicitadas.');
+        $esWebpSalida = substr($salida, 0, 4) === 'RIFF' && substr($salida, 8, 4) === 'WEBP'
+            && is_array($infoSalida) && (string)($infoSalida['mime'] ?? '') === 'image/webp';
+        $esPngSalida = substr($salida, 0, 8) === "\x89PNG\r\n\x1a\n";
+        $salidaInvalida = !is_array($infoSalida) || $anchoSalida < 1 || $altoSalida < 1;
+        if ($esInpainting) {
+            $salidaInvalida = $salidaInvalida || !$esWebpSalida
+                || $anchoSalida !== $anchoEntrada || $altoSalida !== $altoEntrada;
+        } else {
+            $salidaInvalida = $salidaInvalida || !$esPngSalida
+                || ($esPipeline && ($anchoSalida > 3000 || $altoSalida > 3000)) // 9 MP como maximo
+                || (!$esPipeline && ($anchoSalida !== $ancho || $altoSalida !== $alto));
         }
-        if (strlen($salida) > 8 * 1024 * 1024) {
-            $this->responder(false, [], 'El PNG devuelto supera el limite de 8 MB para esta prueba.');
+        if ($salidaInvalida) {
+            $this->responder(false, [], $esInpainting
+                ? 'La PC no devolvio un WebP valido del mismo tamaño que el lienzo.'
+                : 'La PC no devolvio un PNG valido con las dimensiones solicitadas.');
+        }
+        $limiteSalida = $esInpainting ? 16 * 1024 * 1024 : 8 * 1024 * 1024;
+        if (strlen($salida) > $limiteSalida) {
+            $this->responder(false, [], $esInpainting
+                ? 'El WebP devuelto supera el limite de 16 MB para esta prueba.'
+                : 'El PNG devuelto supera el limite de 8 MB para esta prueba.');
         }
         if ($esPipeline) {
             $datosPipeline = json_decode((string)wp_remote_retrieve_header($respuesta, 'x-pmu-resultado'), true);
             if (!is_array($datosPipeline) || !isset($datosPipeline['tareas']) || !is_array($datosPipeline['tareas'])) {
                 $this->responder(false, [], 'La PC no devolvio los metadatos de la cadena procesada.');
             }
-            $nombreSalida = 'prueba-pc-cadena-' . $anchoSalida . 'x' . $altoSalida . '.png';
+            $nombreSalida = $esInpainting
+                ? 'prueba-pc-inpainting-' . $anchoSalida . 'x' . $altoSalida . '.webp'
+                : 'prueba-pc-cadena-' . $anchoSalida . 'x' . $altoSalida . '.png';
             $detalle = $this->detalle_pipeline_pc($datosPipeline, $anchoSalida, $altoSalida);
         } else {
             $nombreModo = $modo === 'foto' ? 'foto' : 'anime';
@@ -4439,6 +4481,7 @@ class Personalizador_PDF_Plugin
             'imagen_base64' => base64_encode($salida),
             'nombre' => $nombreSalida,
             'detalle' => $detalle,
+            'mime' => $esInpainting ? 'image/webp' : 'image/png',
         ]);
     }
 

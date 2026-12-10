@@ -307,7 +307,12 @@ El plugin NO conoce los internos de TextMuy. Consume un contrato público:
    render de la consola) y devuelve la tabla OK/FALLA. Guarda
    `personalizador_pdf_smoke_ultimo` (option) y avisa si la versión instalada cambió
    desde la última corrida: sirve como control post-deploy (el webhook de Hostinger solo
-   sube archivos, no ejecuta nada). No usa `exec()` ni modifica datos.
+   sube archivos, no ejecuta nada). No usa `exec()` ni modifica datos. La tarjeta
+   **Inpainting** reutiliza `SelectorPMU` solo para pruebas: envía al endpoint local
+   `/procesar` la tarea aislada `rellenar_huecos` con un WebP transparente y espera un
+   WebP opaco de las mismas dimensiones. El servicio interpreta el alpha no opaco como
+   mascara de relleno; el navegador verifica que la salida sea opaca. No participa del
+   flujo del comprador; el servicio local debe implementar esa tarea.
 4. **Manejo de estados**:
   - Sobrescribir un PDF borra sus datos, imágenes y salida previas.
   - Grupos sin imagen asignada mantienen su transparencia original (el resumen avisa).
@@ -794,7 +799,9 @@ php tests/texto_puente.php    # Arnes con stubs WP, una fase por proceso:
                               # mockup_foto_baja | mockup_foto_ajax |
                               # desactivar | reanalizar | envoltura_op | reemplazo | borrado | campo_global | smoke | biblioteca |
                               # receta | carpeta_cliente | traslado [pedido] | rutas | composicion | vistos (035) |
-                              # red_carga | aplanado (036)
+                              # red_carga | aplanado (036) |
+                              # redimensionar_pc* | pipeline_pc* |
+                              # pipeline_pc_inpainting [invalida] | ia_config*
 ```
 Los 3 arneses CLI salen de inmediato si no corren por CLI (`PHP_SAPI !== 'cli'`):
 la carpeta `tests/` viaja con el plugin al hosting y no debe ser ejecutable por HTTP.

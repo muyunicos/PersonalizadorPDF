@@ -22,7 +22,7 @@ if (PHP_SAPI !== 'cli') {
  *    carrito | minimos | pool* | overrides | sesion | conciliacion | completados | mockups* |
  *    mockup_foto | mockup_foto_baja | mockup_foto_ajax | desactivar |
  *    reanalizar | envoltura_op | reemplazo | borrado | campo_global | campo_subida | pool_concurrente |
- *    conexion_pc | redimensionar_pc | redimensionar_pc_anime | pipeline_pc | pipeline_pc_sin_predeterminados | pipeline_pc_invalida | ia_config | ia_config_locar | ia_config_invalida | ia_config_host_obsoleto`
+ *    conexion_pc | redimensionar_pc | redimensionar_pc_anime | pipeline_pc | pipeline_pc_inpainting | pipeline_pc_inpainting_invalida | pipeline_pc_sin_predeterminados | pipeline_pc_invalida | ia_config | ia_config_locar | ia_config_invalida | ia_config_host_obsoleto`
  */
 
 $fase = isset($argv[1]) ? $argv[1] : 'setup';
@@ -932,6 +932,8 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
         case 'redimensionar_pc':
         case 'redimensionar_pc_anime':
         case 'pipeline_pc':
+        case 'pipeline_pc_inpainting':
+        case 'pipeline_pc_inpainting_invalida':
         case 'pipeline_pc_sin_predeterminados':
         case 'pipeline_pc_invalida':
         case 'pipeline_pc_guardar_predeterminados':
@@ -958,6 +960,35 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
             }
             $resultado = is_array($json) ? (array)($json['data'] ?? []) : [];
             $remota = (array)($GLOBALS['test_remote_post'] ?? []);
+            if ($fase === 'pipeline_pc_inpainting_invalida') {
+                check('inpainting PC: rechaza una salida PNG', is_array($json)
+                    && $json['success'] === false
+                    && strpos((string)($json['data'] ?? ''), 'WebP valido') !== false);
+                break;
+            }
+            if ($fase === 'pipeline_pc_inpainting') {
+                $pipeline = json_decode((string)($remota['args']['headers']['X-PMU-Pipeline'] ?? ''), true);
+                $salida = base64_decode((string)($resultado['imagen_base64'] ?? ''), true);
+                $info = is_string($salida) ? getimagesizefromstring($salida) : false;
+                check('inpainting PC: JSON success y MIME WebP', is_array($json)
+                    && $json['success'] === true && ($resultado['mime'] ?? '') === 'image/webp');
+                check('inpainting PC: envia solo la tarea al endpoint autenticado',
+                    ($remota['url'] ?? '') === 'https://ai.loc.ar/procesar'
+                    && ($remota['args']['headers']['Content-Type'] ?? '') === 'image/webp'
+                    && ($remota['args']['headers']['Accept'] ?? '') === 'image/webp'
+                    && ($remota['args']['headers']['X-PMU-Token'] ?? '') === 'test-pmu-ai-token-0123456789abcdef0123456789abcdef'
+                    && is_array($pipeline) && ($pipeline['tareas'][0]['tipo'] ?? '') === 'rellenar_huecos'
+                    && count($pipeline['tareas']) === 1);
+                check('inpainting PC: bytes WebP de entrada intactos',
+                    ($remota['args']['body'] ?? '') === ($GLOBALS['test_inpainting_entrada'] ?? ''));
+                check('inpainting PC: exige WebP opaco de salida del mismo tamaño',
+                    is_string($salida) && substr($salida, 0, 4) === 'RIFF'
+                    && substr($salida, 8, 4) === 'WEBP'
+                    && is_array($info) && ($info['mime'] ?? '') === 'image/webp'
+                    && (int)$info[0] === 16 && (int)$info[1] === 12
+                    && ($resultado['nombre'] ?? '') === 'prueba-pc-inpainting-16x12.webp');
+                break;
+            }
             $es_pipeline = $fase === 'pipeline_pc';
             $sin_predeterminados = $fase === 'pipeline_pc_sin_predeterminados';
             $modo_prueba = $fase === 'redimensionar_pc_anime' ? 'anime' : 'foto';
@@ -4921,9 +4952,66 @@ switch ($fase) {
     case 'redimensionar_pc':
     case 'redimensionar_pc_anime':
     case 'pipeline_pc':
+    case 'pipeline_pc_inpainting':
+    case 'pipeline_pc_inpainting_invalida':
     case 'pipeline_pc_sin_predeterminados':
     case 'pipeline_pc_invalida':
         preparar_entorno($testBase, $base);
+        if (in_array($fase, ['pipeline_pc_inpainting', 'pipeline_pc_inpainting_invalida'], true)) {
+            $entrada = imagecreatetruecolor(16, 12);
+            imagealphablending($entrada, false);
+            imagesavealpha($entrada, true);
+            $transparente = imagecolorallocatealpha($entrada, 0, 0, 0, 127);
+            imagefill($entrada, 0, 0, $transparente);
+            $opaco = imagecolorallocatealpha($entrada, 90, 130, 170, 0);
+            imagefilledrectangle($entrada, 0, 0, 10, 11, $opaco);
+            ob_start();
+            imagewebp($entrada, null, 95);
+            $bytesEntrada = (string)ob_get_clean();
+            $salida = imagecreatetruecolor(16, 12);
+            $colorSalida = imagecolorallocate($salida, 110, 140, 180);
+            imagefill($salida, 0, 0, $colorSalida);
+            ob_start();
+            imagewebp($salida, null, 95);
+            $bytesSalida = (string)ob_get_clean();
+            if ($fase === 'pipeline_pc_inpainting_invalida') {
+                $bytesSalida = \ExtractCorel\Engine\PngWriter::bytes(16, 12);
+            }
+            $temporal = $testBase . '/prueba-inpainting.webp';
+            file_put_contents($temporal, $bytesEntrada);
+            $GLOBALS['test_inpainting_entrada'] = $bytesEntrada;
+            $_FILES = [
+                'imagen' => [
+                    'name' => 'lienzo.webp', 'type' => 'image/webp', 'tmp_name' => $temporal,
+                    'error' => UPLOAD_ERR_OK, 'size' => filesize($temporal),
+                ],
+            ];
+            $_POST = [
+                'action' => 'personalizador_pdf_redimensionar_pc',
+                '_wpnonce' => 'nonce',
+                'pipeline' => json_encode([
+                    'modo' => 'manual',
+                    'tareas' => [['tipo' => 'rellenar_huecos']],
+                ]),
+            ];
+            $_REQUEST = $_POST;
+            $GLOBALS['test_options']['personalizador_pdf_ia_config'] = [
+                'url' => 'https://ai.loc.ar',
+                'token' => 'test-pmu-ai-token-0123456789abcdef0123456789abcdef',
+            ];
+            $GLOBALS['test_remote_post_respuesta'] = [
+                'response' => ['code' => 200],
+                'body' => $bytesSalida,
+                'headers' => $fase === 'pipeline_pc_inpainting' ? [
+                    'x-pmu-resultado' => json_encode([
+                        'tareas' => [['tipo' => 'rellenar_huecos', 'estado' => 'aplicada']],
+                        'duracion_ms' => 1234,
+                    ]),
+                ] : [],
+            ];
+            $p->handle_redimensionar_pc();
+            break;
+        }
         $esPipeline = in_array($fase, ['pipeline_pc', 'pipeline_pc_sin_predeterminados', 'pipeline_pc_invalida'], true);
         $pipelineInvalida = $fase === 'pipeline_pc_invalida';
         $modoPrueba = $fase === 'redimensionar_pc_anime' ? 'anime' : 'foto';

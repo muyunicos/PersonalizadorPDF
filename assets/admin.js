@@ -1661,11 +1661,11 @@ jQuery(function ($) {
             .then(function () { $btn.prop('disabled', false); });
     });
 
-    function blobDesdeBase64(base64) {
+    function blobDesdeBase64(base64, mime) {
         var binario = window.atob(base64);
         var bytes = new Uint8Array(binario.length);
         for (var i = 0; i < binario.length; i++) { bytes[i] = binario.charCodeAt(i); }
-        return new Blob([bytes], {type: 'image/png'});
+        return new Blob([bytes], {type: mime || 'image/png'});
     }
 
     var pipelinePc = (function () {
@@ -2025,6 +2025,211 @@ jQuery(function ($) {
         if (urlImagenOriginal) { URL.revokeObjectURL(urlImagenOriginal); }
         if (urlImagenResultado) { URL.revokeObjectURL(urlImagenResultado); }
     });
+
+    /* ============ 3.b Prueba aislada de inpainting local ============ */
+
+    var inpaintingBlob = null;
+    var inpaintingUrl = '';
+    var inpaintingResultadoUrl = '';
+    var inpaintingSelector = null;
+    var inpaintingTurno = 0;
+    var $inpainting = $('#ec-inpainting');
+
+    function inpaintingEstado(mensaje, error, correcto) {
+        var $estado = $inpainting.find('.ec-inpainting-estado')
+            .removeClass('ec-ok ec-error').text(mensaje || '');
+        if (error) { $estado.addClass('ec-error'); }
+        else if (correcto) { $estado.addClass('ec-ok'); }
+    }
+
+    function inpaintingTieneHuecos(blob) {
+        return new Promise(function (resolve, reject) {
+            var url = URL.createObjectURL(blob);
+            var img = new Image();
+            img.onload = function () {
+                try {
+                    var canvas = document.createElement('canvas');
+                    canvas.width = img.naturalWidth;
+                    canvas.height = img.naturalHeight;
+                    var ctx = canvas.getContext('2d');
+                    if (!ctx) { throw new Error('No se pudo revisar el canal alpha del lienzo.'); }
+                    ctx.drawImage(img, 0, 0);
+                    var datos = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+                    var tieneHuecos = false;
+                    for (var i = 3; i < datos.length; i += 4) {
+                        if (datos[i] < 255) { tieneHuecos = true; break; }
+                    }
+                    URL.revokeObjectURL(url);
+                    resolve(tieneHuecos);
+                } catch (error) {
+                    URL.revokeObjectURL(url);
+                    reject(error);
+                }
+            };
+            img.onerror = function () {
+                URL.revokeObjectURL(url);
+                reject(new Error('No se pudo leer el WebP transparente generado.'));
+            };
+            img.src = url;
+        });
+    }
+
+    if ($inpainting.length) {
+        $(document).on('change', '#ec-inpainting-imagen', function () {
+            inpaintingTurno++;
+            if (inpaintingSelector) {
+                inpaintingSelector.destroy();
+                inpaintingSelector = null;
+            }
+            inpaintingBlob = null;
+            $inpainting.find('.ec-inpainting-probar').prop('disabled', true);
+            $inpainting.find('.ec-inpainting-vistas').prop('hidden', true);
+            if (inpaintingUrl) { URL.revokeObjectURL(inpaintingUrl); inpaintingUrl = ''; }
+            if (inpaintingResultadoUrl) {
+                URL.revokeObjectURL(inpaintingResultadoUrl);
+                inpaintingResultadoUrl = '';
+            }
+            $inpainting.find('.ec-inpainting-imagen-original').attr('src', '').prop('hidden', true);
+            $inpainting.find('.ec-inpainting-imagen-resultado').attr('src', '').prop('hidden', true);
+            $inpainting.find('.ec-inpainting-descarga').removeAttr('href').removeAttr('download').prop('hidden', true);
+            inpaintingEstado('');
+        });
+
+        $(document).on('click', '.ec-inpainting-abrir', function () {
+            var archivo = ($('#ec-inpainting-imagen')[0] || {}).files;
+            var ancho = parseInt($('#ec-inpainting-ancho').val(), 10);
+            var alto = parseInt($('#ec-inpainting-alto').val(), 10);
+            if (!archivo || !archivo[0] || !window.SelectorPMU || !window.SelectorPMU.esImagen(archivo[0])) {
+                inpaintingEstado('Selecciona una imagen PNG, JPG, GIF o WebP valida.', true);
+                return;
+            }
+            if (!Number.isInteger(ancho) || !Number.isInteger(alto)
+                || ancho < 64 || alto < 64 || ancho > 3000 || alto > 3000 || ancho * alto > 9000000) {
+                inpaintingEstado('El lienzo debe medir entre 64 y 3000 px por lado y hasta 9 megapixeles.', true);
+                return;
+            }
+            if (inpaintingSelector) { inpaintingSelector.destroy(); }
+            var turno = ++inpaintingTurno;
+            inpaintingBlob = null;
+            if (inpaintingUrl) { URL.revokeObjectURL(inpaintingUrl); inpaintingUrl = ''; }
+            if (inpaintingResultadoUrl) {
+                URL.revokeObjectURL(inpaintingResultadoUrl);
+                inpaintingResultadoUrl = '';
+            }
+            $inpainting.find('.ec-inpainting-vistas').prop('hidden', true);
+            $inpainting.find('.ec-inpainting-imagen-original').attr('src', '').prop('hidden', true);
+            $inpainting.find('.ec-inpainting-imagen-resultado').attr('src', '').prop('hidden', true);
+            $inpainting.find('.ec-inpainting-descarga').removeAttr('href').removeAttr('download').prop('hidden', true);
+            $inpainting.find('.ec-inpainting-probar').prop('disabled', true);
+            inpaintingEstado('Acomoda la imagen y guarda el lienzo transparente.');
+            try {
+                inpaintingSelector = new window.SelectorPMU(null, {
+                    finalW: ancho,
+                    finalH: alto,
+                    mode: 'encajar',
+                    forma: 'rectangulo',
+                    fondo: 'transparent',
+                    transp: 'si'
+                });
+                inpaintingSelector.onError(function (mensaje) {
+                    inpaintingEstado(mensaje || 'No se pudo abrir el recortador.', true);
+                });
+                inpaintingSelector.onSelect(function () {
+                    if (turno !== inpaintingTurno) { return; }
+                    var selector = inpaintingSelector;
+                    inpaintingBlob = selector ? selector.obtenerBlob() : null;
+                    if (selector) { selector.destroy(); }
+                    inpaintingSelector = null;
+                    if (!inpaintingBlob || inpaintingBlob.type !== 'image/webp') {
+                        inpaintingBlob = null;
+                        inpaintingEstado('El navegador no pudo generar el lienzo WebP requerido.', true);
+                        return;
+                    }
+                    inpaintingEstado('Revisando los huecos del lienzo...');
+                    inpaintingTieneHuecos(inpaintingBlob).then(function (tieneHuecos) {
+                        if (turno !== inpaintingTurno) { return; }
+                        if (!tieneHuecos) {
+                            inpaintingBlob = null;
+                            inpaintingEstado('El lienzo no tiene espacios transparentes para rellenar.');
+                            return;
+                        }
+                        if (inpaintingUrl) { URL.revokeObjectURL(inpaintingUrl); }
+                        inpaintingUrl = URL.createObjectURL(inpaintingBlob);
+                        $inpainting.find('.ec-inpainting-imagen-original')
+                            .attr('src', inpaintingUrl).removeAttr('hidden');
+                        $inpainting.find('.ec-inpainting-vistas').removeAttr('hidden');
+                        $inpainting.find('.ec-inpainting-probar').prop('disabled', false);
+                        inpaintingEstado('Hay huecos. El lienzo WebP esta listo para enviar.', false, true);
+                    }).catch(function (error) {
+                        if (turno !== inpaintingTurno) { return; }
+                        inpaintingBlob = null;
+                        inpaintingEstado((error && error.message) || 'No se pudo revisar el lienzo.', true);
+                    });
+                });
+                inpaintingSelector.open({archivo: archivo[0], titulo: 'Lienzo para inpainting'});
+            } catch (error) {
+                if (inpaintingSelector) { inpaintingSelector.destroy(); }
+                inpaintingSelector = null;
+                inpaintingEstado((error && error.message) || 'No se pudo abrir el recortador.', true);
+            }
+        });
+
+        $(document).on('click', '.ec-inpainting-probar', function () {
+            if (!inpaintingBlob) {
+                inpaintingEstado('Acomoda una imagen y deja huecos antes de enviar.', true);
+                return;
+            }
+            var turno = inpaintingTurno;
+            var $btn = $(this).prop('disabled', true);
+            var $descarga = $inpainting.find('.ec-inpainting-descarga').prop('hidden', true);
+            if (inpaintingResultadoUrl) {
+                URL.revokeObjectURL(inpaintingResultadoUrl);
+                inpaintingResultadoUrl = '';
+            }
+            var fd = new FormData();
+            fd.append('pipeline', JSON.stringify({
+                modo: 'manual',
+                tareas: [{tipo: 'rellenar_huecos'}]
+            }));
+            fd.append('imagen', inpaintingBlob, 'lienzo.webp');
+            inpaintingEstado('Enviando el lienzo WebP a la PC...');
+            pmuPost('personalizador_pdf_redimensionar_pc', fd, $(this).data('nonce') || '')
+                .then(function (res) {
+                    if (turno !== inpaintingTurno) { return; }
+                    var datos = res.data || {};
+                    if (!datos.imagen_base64 || datos.mime !== 'image/webp') {
+                        throw new Error('La PC no devolvio un WebP de salida.');
+                    }
+                    var salida = blobDesdeBase64(datos.imagen_base64, datos.mime);
+                    return inpaintingTieneHuecos(salida).then(function (tieneHuecos) {
+                        if (turno !== inpaintingTurno) { return; }
+                        if (tieneHuecos) {
+                            throw new Error('La PC devolvio un WebP que todavia contiene transparencia.');
+                        }
+                        inpaintingResultadoUrl = URL.createObjectURL(salida);
+                        $descarga.attr('href', inpaintingResultadoUrl)
+                            .attr('download', datos.nombre || 'inpainting.webp')
+                            .prop('hidden', false);
+                        $inpainting.find('.ec-inpainting-imagen-resultado')
+                            .attr('src', inpaintingResultadoUrl).removeAttr('hidden');
+                        inpaintingEstado(datos.detalle || 'Relleno recibido desde la PC.', false, true);
+                    });
+                })
+                .catch(function (error) {
+                    if (turno !== inpaintingTurno) { return; }
+                    inpaintingEstado((error && error.message) || 'No se pudo completar el inpainting.', true);
+                })
+                .then(function () {
+                    if (turno === inpaintingTurno) { $btn.prop('disabled', false); }
+                });
+        });
+
+        window.addEventListener('beforeunload', function () {
+            if (inpaintingUrl) { URL.revokeObjectURL(inpaintingUrl); }
+            if (inpaintingResultadoUrl) { URL.revokeObjectURL(inpaintingResultadoUrl); }
+            if (inpaintingSelector) { inpaintingSelector.destroy(); }
+        });
+    }
 
     /* ============ 4. Personalizacion por grupo (estado, guardado y puente TextMuy) ============ */
 

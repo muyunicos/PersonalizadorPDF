@@ -249,3 +249,43 @@ $token_ia_configurado = trim((string)($config_ia['token'] ?? '')) !== '';
         </figure>
     </div>
 </div>
+
+<div class="card" id="ec-inpainting">
+    <h2>Prueba de relleno de espacios (inpainting)</h2>
+    <p class="description">
+        Acomoda una imagen en un lienzo transparente y envia el WebP a la PC.
+        En el recortador, usa <strong>Encajar</strong> o aleja la imagen para dejar huecos.
+        La salida esperada es un WebP opaco del mismo tamaño.
+    </p>
+    <p>
+        <label>Ancho del lienzo <input type="number" id="ec-inpainting-ancho" min="64" max="3000" value="768"> px</label>
+        <label>Alto del lienzo <input type="number" id="ec-inpainting-alto" min="64" max="3000" value="768"> px</label>
+    </p>
+    <p>
+        <label for="ec-inpainting-imagen">Imagen de prueba</label><br>
+        <input type="file" id="ec-inpainting-imagen" accept="image/png,image/jpeg,image/gif,image/webp">
+        <button type="button" class="button ec-inpainting-abrir">Acomodar en el lienzo</button>
+    </p>
+    <p>
+        <button type="button" class="button button-primary ec-inpainting-probar"
+                data-nonce="<?php echo esc_attr(wp_create_nonce('personalizador_pdf_redimensionar_pc')); ?>"
+                disabled>
+            Probar relleno en la PC
+        </button>
+        <span class="ec-inpainting-estado" aria-live="polite"></span>
+    </p>
+    <div class="ec-pc-vistas ec-inpainting-vistas" aria-live="polite" hidden>
+        <figure class="ec-pc-vista">
+            <figcaption>Lienzo con huecos</figcaption>
+            <div class="ec-pc-vista-marco"><img class="ec-inpainting-imagen-original" alt="Lienzo WebP con transparencia" hidden></div>
+        </figure>
+        <figure class="ec-pc-vista">
+            <figcaption>Relleno recibido - clic para descargar</figcaption>
+            <div class="ec-pc-vista-marco ec-pc-vista-resultado">
+                <a class="ec-inpainting-descarga" hidden>
+                    <img class="ec-inpainting-imagen-resultado" alt="Lienzo completado por inpainting" hidden>
+                </a>
+            </div>
+        </figure>
+    </div>
+</div>

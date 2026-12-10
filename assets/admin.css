@@ -378,6 +378,7 @@
 }
 .ec-pc-vista-resultado a { cursor: zoom-in; }
 .personalizador-pdf .ec-pc-vistas [hidden] { display: none !important; }
+.personalizador-pdf .ec-inpainting-vistas[hidden] { display: none !important; }
 .ec-redimensionar-pc-preferencias.ec-ok { color: #008a20; }
 .ec-redimensionar-pc-preferencias.ec-error { color: #b32d2e; }
 .ec-resultado-item {
