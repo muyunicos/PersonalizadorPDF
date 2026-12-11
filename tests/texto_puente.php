@@ -130,13 +130,22 @@ function esc_attr($t) { return htmlspecialchars((string)$t, ENT_QUOTES, 'UTF-8')
 function esc_url($u) { return (string)$u; }
 function selected($a, $b) { echo ((string)$a === (string)$b) ? ' selected="selected"' : ''; }
 // Stubs conmutables por variable de entorno para la fase de seguridad (nonce|cap).
-function wp_verify_nonce($n = '', $a = '') { return getenv('PD_PUENTE_SIN_NONCE') ? false : true; }
-function current_user_can($a) { return getenv('PD_PUENTE_SIN_CAP') ? false : true; }
+function wp_verify_nonce($n = '', $a = '') {
+    $GLOBALS['test_nonce_check'] = ['nonce' => $n, 'action' => $a];
+    return getenv('PD_PUENTE_SIN_NONCE') ? false : true;
+}
+function current_user_can($a) {
+    $GLOBALS['test_cap_check'] = $a;
+    return getenv('PD_PUENTE_SIN_CAP') ? false : true;
+}
 function wp_json_encode($d = null, $f = 0) { return json_encode($d, $f); }
 function wp_is_writable($d) { return is_writable($d); }
 function wp_mkdir_p($d) { return @mkdir($d, 0777, true); }
 function wp_remote_get($url, $args = []) {
     $GLOBALS['test_remote_get'] = ['url' => $url, 'args' => $args];
+    if (!empty($GLOBALS['test_remote_get_respuestas'])) {
+        return array_shift($GLOBALS['test_remote_get_respuestas']);
+    }
     return $GLOBALS['test_remote_get_respuesta'] ?? ['response' => ['code' => 200], 'body' => '{"ok":true}'];
 }
 function wp_remote_post($url, $args = []) {
@@ -303,6 +312,85 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
     $admin_error = '';
     $pedidos_html = '';
     $pedidos_error = '';
+    if (in_array($fase, [
+        'ia_trabajo_inicio',
+        'ia_trabajo_inicio_cola_llena',
+        'ia_trabajo_estado',
+        'ia_trabajo_cancelar',
+        'ia_trabajo_resultado',
+        'ia_trabajo_resultado_no_terminado',
+        'ia_trabajo_resultado_formato_invalido',
+        'ia_trabajo_resultado_dimensiones_invalidas',
+        'ia_trabajo_resultado_grande',
+        'ia_trabajo_resultado_error_remoto',
+    ], true)) {
+        $exitoEsperado = in_array($fase, [
+            'ia_trabajo_inicio',
+            'ia_trabajo_estado',
+            'ia_trabajo_cancelar',
+            'ia_trabajo_resultado',
+        ], true);
+        check('trabajo IA: respuesta JSON correcta',
+            is_array($json) && (bool)($json['success'] ?? false) === $exitoEsperado);
+        check('trabajo IA: comprueba nonce especifico y manage_options',
+            (string)($GLOBALS['test_nonce_check']['action'] ?? '') === 'personalizador_pdf_ia_trabajo'
+            && (string)($GLOBALS['test_cap_check'] ?? '') === 'manage_options');
+        check('trabajo IA: acciones de inicio/estado/cancelacion/resultado registradas',
+            in_array('admin_post_personalizador_pdf_ia_trabajo_inicio', (array)($GLOBALS['test_hooks'] ?? []), true)
+            && in_array('admin_post_personalizador_pdf_ia_trabajo_estado', (array)($GLOBALS['test_hooks'] ?? []), true)
+            && in_array('admin_post_personalizador_pdf_ia_trabajo_cancelar', (array)($GLOBALS['test_hooks'] ?? []), true)
+            && in_array('admin_post_personalizador_pdf_ia_trabajo_resultado', (array)($GLOBALS['test_hooks'] ?? []), true));
+        check('trabajo IA: el token queda solo en la llamada servidor-servidor',
+            !isset($json['data']['token'])
+            && (strpos((string)($GLOBALS['test_remote_post']['args']['headers']['X-PMU-Token'] ?? ''), 'test-pmu-ai-token-') === 0
+                || strpos((string)($GLOBALS['test_remote_get']['args']['headers']['X-PMU-Token'] ?? ''), 'test-pmu-ai-token-') === 0));
+        if ($fase === 'ia_trabajo_inicio') {
+            $headers = (array)($GLOBALS['test_remote_post']['args']['headers'] ?? []);
+            check('trabajo IA: acepta rápido y devuelve job_id', (int)($GLOBALS['test_remote_post_respuesta']['response']['code'] ?? 0) === 202
+                && preg_match('/\A[a-f0-9]{32}\z/', (string)($json['data']['job_id'] ?? '')) === 1);
+            check('trabajo IA: la solicitud de inicio tiene timeout corto',
+                (int)($GLOBALS['test_remote_post']['args']['timeout'] ?? 0) <= 15);
+            check('trabajo IA: envía WebP y la operación correcta',
+                ($headers['Content-Type'] ?? '') === 'image/webp'
+                && ($headers['X-PMU-Operacion'] ?? '') === 'redimensionar'
+                && substr((string)($GLOBALS['test_remote_post']['args']['body'] ?? ''), 0, 4) === 'RIFF');
+        } elseif ($fase === 'ia_trabajo_inicio_cola_llena') {
+            check('trabajo IA: informa que la cola esta llena',
+                is_array($json) && empty($json['success'])
+                && strpos(strtolower((string)($json['data'] ?? '')), 'cola esta llena') !== false);
+        } elseif ($fase === 'ia_trabajo_estado') {
+            check('trabajo IA: consulta el estado de forma autenticada',
+                strpos((string)($GLOBALS['test_remote_get']['url'] ?? ''), '/jobs/0123456789abcdef0123456789abcdef') !== false
+                && (string)($json['data']['estado'] ?? '') === 'running'
+                && (int)($json['data']['porcentaje'] ?? -1) === 14
+                && (int)($json['data']['eta_seg'] ?? -1) === 120);
+        } elseif ($fase === 'ia_trabajo_cancelar') {
+            check('trabajo IA: cancela en el endpoint autenticado',
+                strpos((string)($GLOBALS['test_remote_post']['url'] ?? ''), '/jobs/0123456789abcdef0123456789abcdef/cancel') !== false
+                && (string)($json['data']['estado'] ?? '') === 'cancelling');
+        } elseif ($fase === 'ia_trabajo_resultado') {
+            check('trabajo IA: descarga WebP y genera la salida del inpainting',
+                ($json['data']['mime'] ?? '') === 'image/webp'
+                && (string)($json['data']['nombre'] ?? '') === 'prueba-pc-inpainting-16x12.webp'
+                && base64_decode((string)($json['data']['imagen_base64'] ?? ''), true) !== false
+                && strpos((string)($json['data']['detalle'] ?? ''), 'Relleno inpainting aplicado') !== false);
+        } else {
+            $esperado = [
+                'ia_trabajo_resultado_no_terminado' => 'todavia no termino',
+                'ia_trabajo_resultado_formato_invalido' => 'WebP valido',
+                'ia_trabajo_resultado_dimensiones_invalidas' => 'mismo',
+                'ia_trabajo_resultado_grande' => '16 MB',
+                'ia_trabajo_resultado_error_remoto' => 'fallo remoto',
+            ][$fase];
+            check('trabajo IA: rechaza resultados prematuros o invalidos',
+                is_array($json) && empty($json['success'])
+                && strpos(strtolower((string)($json['data'] ?? '')), strtolower($esperado)) !== false);
+            if ($fase === 'ia_trabajo_resultado_no_terminado') {
+                check('trabajo IA: no descarga antes del estado completado',
+                    strpos((string)($GLOBALS['test_remote_get']['url'] ?? ''), '/result') === false);
+            }
+        }
+    }
     if ($fase === 'biblioteca') {
         check('spec 030: la receta es un hash de 12 hex', (string)($GLOBALS['bib_receta'] ?? '') !== '' && strlen((string)$GLOBALS['bib_receta']) === 12);
         check('spec 030: la misma composicion da la misma receta', !empty($GLOBALS['bib_receta_igual']));
@@ -928,6 +1016,25 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
             check('configuracion IA: conserva el endpoint vigente al rechazar hostname retirado',
                 ($config_ia['url'] ?? '') === 'https://ai.loc.ar'
                 && ($config_ia['token'] ?? '') === 'test-pmu-ai-token-0123456789abcdef0123456789abcdef');
+            break;
+        case 'ia_trabajo_inicio':
+        case 'ia_trabajo_inicio_cola_llena':
+        case 'ia_trabajo_estado':
+        case 'ia_trabajo_cancelar':
+        case 'ia_trabajo_resultado':
+        case 'ia_trabajo_resultado_no_terminado':
+        case 'ia_trabajo_resultado_formato_invalido':
+        case 'ia_trabajo_resultado_dimensiones_invalidas':
+        case 'ia_trabajo_resultado_grande':
+        case 'ia_trabajo_resultado_error_remoto':
+            break;
+        case 'ia_trabajo_sin_nonce':
+            check('trabajo IA: rechaza nonce invalido sin llamar a la PC',
+                is_array($json) && empty($json['success']) && empty($GLOBALS['test_remote_get']));
+            break;
+        case 'ia_trabajo_sin_capacidad':
+            check('trabajo IA: rechaza falta de capacidad sin llamar a la PC',
+                is_array($json) && empty($json['success']) && empty($GLOBALS['test_remote_get']));
             break;
         case 'redimensionar_pc':
         case 'redimensionar_pc_anime':
@@ -2593,6 +2700,50 @@ function preparar_entorno($testBase, $base)
     $items = $cat['cat']['items'];
     $items[] = [1, 'Neon Glow', 'test', 'neon-glow.txm'];
     $motor->guardar_catalogo('tm-presets', ['thumbs' => $cat['cat']['thumbs'], 'items' => $items]);
+}
+
+function preparar_resultado_ia_test($testBase, $base, $estado, $respuestaResultado)
+{
+    $jobId = '0123456789abcdef0123456789abcdef';
+    preparar_entorno($testBase, $base);
+    $_POST = [
+        'action' => 'personalizador_pdf_ia_trabajo_resultado',
+        '_wpnonce' => 'nonce',
+        'job_id' => $jobId,
+    ];
+    $_REQUEST = $_POST;
+    $GLOBALS['test_options']['personalizador_pdf_ia_config'] = [
+        'url' => 'https://ai.loc.ar',
+        'token' => 'test-pmu-ai-token-0123456789abcdef0123456789abcdef',
+    ];
+    set_transient('pmu_ia_trabajo_1_' . $jobId, [
+        'es_pipeline' => true,
+        'pipeline' => '',
+        'es_inpainting' => true,
+        'ancho' => 0,
+        'alto' => 0,
+        'modo' => '',
+        'ancho_entrada' => 16,
+        'alto_entrada' => 12,
+    ], 1800);
+    $GLOBALS['test_remote_get_respuestas'] = [
+        [
+            'response' => ['code' => 200],
+            'body' => json_encode([
+                'ok' => true,
+                'job_id' => $jobId,
+                'estado' => $estado,
+                'fase' => $estado === 'completed' ? 'Completado' : 'Procesando',
+                'posicion' => null,
+                'transcurrido_seg' => 2,
+                'porcentaje' => $estado === 'completed' ? 95 : 14,
+                'eta_seg' => $estado === 'completed' ? 0 : 120,
+                'estimacion_aproximada' => true,
+                'error' => '',
+            ]),
+        ],
+        $respuestaResultado,
+    ];
 }
 
 switch ($fase) {
@@ -4943,6 +5094,180 @@ switch ($fase) {
         ];
         $_REQUEST = $_POST;
         $p->handle_ia_config_guardar();
+        break;
+
+    case 'ia_trabajo_inicio':
+    case 'ia_trabajo_inicio_cola_llena':
+        preparar_entorno($testBase, $base);
+        $imagenEntrada = imagecreatetruecolor(16, 12);
+        $colorEntrada = imagecolorallocate($imagenEntrada, 70, 110, 150);
+        imagefill($imagenEntrada, 0, 0, $colorEntrada);
+        ob_start();
+        imagepng($imagenEntrada);
+        $temporal = $testBase . '/ia-trabajo.png';
+        file_put_contents($temporal, (string)ob_get_clean());
+        $_FILES = [
+            'imagen' => [
+                'name' => 'prueba.png', 'type' => 'image/png', 'tmp_name' => $temporal,
+                'error' => UPLOAD_ERR_OK, 'size' => filesize($temporal),
+            ],
+        ];
+        $_POST = [
+            'action' => 'personalizador_pdf_ia_trabajo_inicio',
+            '_wpnonce' => 'nonce',
+            'ancho' => '200',
+            'alto' => '200',
+            'modo' => 'foto',
+        ];
+        $_REQUEST = $_POST;
+        $GLOBALS['test_options']['personalizador_pdf_ia_config'] = [
+            'url' => 'https://ai.loc.ar',
+            'token' => 'test-pmu-ai-token-0123456789abcdef0123456789abcdef',
+        ];
+        $GLOBALS['test_remote_post_respuesta'] = [
+            'response' => ['code' => $fase === 'ia_trabajo_inicio' ? 202 : 429],
+            'body' => $fase === 'ia_trabajo_inicio'
+                ? json_encode(['ok' => true, 'job_id' => '0123456789abcdef0123456789abcdef', 'estado' => 'queued'])
+                : json_encode(['ok' => false, 'error' => 'La cola esta llena']),
+        ];
+        $p->handle_ia_trabajo_inicio();
+        break;
+
+    case 'ia_trabajo_sin_nonce':
+    case 'ia_trabajo_sin_capacidad':
+        $_POST = [
+            'action' => 'personalizador_pdf_ia_trabajo_estado',
+            '_wpnonce' => 'nonce',
+            'job_id' => '0123456789abcdef0123456789abcdef',
+        ];
+        $_REQUEST = $_POST;
+        if ($fase === 'ia_trabajo_sin_nonce') {
+            putenv('PD_PUENTE_SIN_NONCE=1');
+        } else {
+            putenv('PD_PUENTE_SIN_CAP=1');
+        }
+        $p->handle_ia_trabajo_estado();
+        break;
+
+    case 'ia_trabajo_estado':
+    case 'ia_trabajo_cancelar':
+        preparar_entorno($testBase, $base);
+        $_POST = [
+            'action' => 'personalizador_pdf_ia_trabajo_' . ($fase === 'ia_trabajo_estado' ? 'estado' : 'cancelar'),
+            '_wpnonce' => 'nonce',
+            'job_id' => '0123456789abcdef0123456789abcdef',
+        ];
+        $_REQUEST = $_POST;
+        $GLOBALS['test_options']['personalizador_pdf_ia_config'] = [
+            'url' => 'https://ai.loc.ar',
+            'token' => 'test-pmu-ai-token-0123456789abcdef0123456789abcdef',
+        ];
+        set_transient('pmu_ia_trabajo_1_0123456789abcdef0123456789abcdef', [
+            'es_pipeline' => false,
+            'pipeline' => '',
+            'es_inpainting' => false,
+            'ancho' => 200,
+            'alto' => 200,
+            'modo' => 'foto',
+            'ancho_entrada' => 16,
+            'alto_entrada' => 12,
+        ], 1800);
+        $respuestaTrabajo = [
+            'ok' => true,
+            'job_id' => '0123456789abcdef0123456789abcdef',
+            'estado' => $fase === 'ia_trabajo_estado' ? 'running' : 'cancelling',
+            'fase' => 'Procesando',
+            'posicion' => null,
+            'transcurrido_seg' => 8,
+            'porcentaje' => 14,
+            'eta_seg' => 120,
+            'estimacion_aproximada' => true,
+            'error' => '',
+        ];
+        if ($fase === 'ia_trabajo_estado') {
+            $GLOBALS['test_remote_get_respuesta'] = [
+                'response' => ['code' => 200],
+                'body' => json_encode($respuestaTrabajo),
+            ];
+            $p->handle_ia_trabajo_estado();
+        } else {
+            $GLOBALS['test_remote_post_respuesta'] = [
+                'response' => ['code' => 200],
+                'body' => json_encode($respuestaTrabajo),
+            ];
+            $p->handle_ia_trabajo_cancelar();
+        }
+        break;
+
+    case 'ia_trabajo_resultado':
+        $imagenResultado = imagecreatetruecolor(16, 12);
+        $colorResultado = imagecolorallocate($imagenResultado, 110, 140, 180);
+        imagefill($imagenResultado, 0, 0, $colorResultado);
+        ob_start();
+        imagewebp($imagenResultado, null, 92);
+        $bytesResultado = (string)ob_get_clean();
+        preparar_resultado_ia_test($testBase, $base, 'completed', [
+            'response' => ['code' => 200],
+            'body' => $bytesResultado,
+            'headers' => [
+                'x-pmu-resultado' => json_encode([
+                    'tareas' => [[
+                        'tipo' => 'rellenar_huecos',
+                        'motor' => 'lama',
+                        'modelo' => 'LaMa',
+                        'estado' => 'aplicada',
+                    ]],
+                    'duracion_ms' => 1234,
+                ]),
+            ],
+        ]);
+        $p->handle_ia_trabajo_resultado();
+        break;
+
+    case 'ia_trabajo_resultado_no_terminado':
+        preparar_resultado_ia_test($testBase, $base, 'running', [
+            'response' => ['code' => 200],
+            'body' => '',
+        ]);
+        $p->handle_ia_trabajo_resultado();
+        break;
+
+    case 'ia_trabajo_resultado_formato_invalido':
+        preparar_resultado_ia_test($testBase, $base, 'completed', [
+            'response' => ['code' => 200],
+            'body' => 'not-a-webp',
+        ]);
+        $p->handle_ia_trabajo_resultado();
+        break;
+
+    case 'ia_trabajo_resultado_dimensiones_invalidas':
+        $imagenResultado = imagecreatetruecolor(3001, 1);
+        $colorResultado = imagecolorallocate($imagenResultado, 110, 140, 180);
+        imagefill($imagenResultado, 0, 0, $colorResultado);
+        ob_start();
+        imagewebp($imagenResultado, null, 92);
+        $bytesResultado = (string)ob_get_clean();
+        preparar_resultado_ia_test($testBase, $base, 'completed', [
+            'response' => ['code' => 200],
+            'body' => $bytesResultado,
+        ]);
+        $p->handle_ia_trabajo_resultado();
+        break;
+
+    case 'ia_trabajo_resultado_grande':
+        preparar_resultado_ia_test($testBase, $base, 'completed', [
+            'response' => ['code' => 200],
+            'body' => str_repeat('x', 16 * 1024 * 1024 + 1),
+        ]);
+        $p->handle_ia_trabajo_resultado();
+        break;
+
+    case 'ia_trabajo_resultado_error_remoto':
+        preparar_resultado_ia_test($testBase, $base, 'completed', [
+            'response' => ['code' => 500],
+            'body' => json_encode(['error' => 'Fallo remoto']),
+        ]);
+        $p->handle_ia_trabajo_resultado();
         break;
 
     case 'pipeline_pc_guardar_predeterminados':

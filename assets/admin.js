@@ -1971,9 +1971,208 @@ jQuery(function ($) {
             .then(function () { $btn.prop('disabled', false); });
     });
 
+    var trabajosIAActivos = 0;
+    var trabajosIAParaCancelar = {};
+
+    function tiempoIA(segundos) {
+        segundos = Math.max(0, parseInt(segundos, 10) || 0);
+        if (segundos < 60) { return segundos + ' s'; }
+        return Math.floor(segundos / 60) + ' min ' + (segundos % 60) + ' s';
+    }
+
+    function textoEstadoIA(estado) {
+        var partes = [];
+        if (estado.estado === 'queued') {
+            partes.push('En cola' + (estado.posicion ? ' (posicion ' + estado.posicion + ')' : ''));
+        } else if (estado.estado === 'running') {
+            partes.push(estado.fase ? 'Procesando: ' + estado.fase : 'Procesando en la PC');
+        } else if (estado.estado === 'cancelling') {
+            partes.push('Cancelacion solicitada; esperando que la PC cierre la etapa actual');
+        } else if (estado.estado === 'completed') {
+            partes.push('Trabajo completado; recuperando el resultado');
+        }
+        if (estado.porcentaje !== null && estado.porcentaje !== undefined) {
+            partes.push(estado.porcentaje + '%');
+        }
+        if (estado.eta_seg !== null && estado.eta_seg !== undefined && estado.estimacion_aproximada) {
+            partes.push('faltan aprox. ' + tiempoIA(estado.eta_seg));
+        }
+        if (estado.transcurrido_seg !== null && estado.transcurrido_seg !== undefined) {
+            partes.push('transcurrido ' + tiempoIA(estado.transcurrido_seg));
+        }
+        return partes.join(' - ') || 'Trabajo en curso';
+    }
+
+    function trabajoIAPintar($estado, $progreso, datos) {
+        $estado.removeClass('ec-error ec-ok').text(textoEstadoIA(datos));
+        if (datos.porcentaje !== null && datos.porcentaje !== undefined) {
+            $progreso.attr('value', datos.porcentaje).removeAttr('hidden');
+        } else {
+            $progreso.removeAttr('value').removeAttr('hidden');
+        }
+    }
+
+    function ejecutarTrabajoIA(formulario, eventos) {
+        var jobId = '';
+        var cerrado = false;
+        var cancelacionSolicitada = false;
+        var resultadoEnCurso = false;
+        var consultando = false;
+        var consultaPendiente = false;
+        var temporizador = null;
+        trabajosIAActivos++;
+
+        function finalizar() {
+            if (cerrado) { return; }
+            cerrado = true;
+            if (temporizador) { window.clearTimeout(temporizador); }
+            if (jobId) { delete trabajosIAParaCancelar[jobId]; }
+            trabajosIAActivos = Math.max(0, trabajosIAActivos - 1);
+            if (eventos.onFinish) { eventos.onFinish(); }
+        }
+
+        function agendarConsulta() {
+            if (!cerrado && !resultadoEnCurso && !temporizador) {
+                temporizador = window.setTimeout(function () {
+                    temporizador = null;
+                    consultar();
+                }, 2500);
+            }
+        }
+
+        function recibirEstado(datos) {
+            if (cerrado || !datos) { return; }
+            if (eventos.onState) { eventos.onState(datos); }
+            if (datos.estado === 'completed') {
+                if (resultadoEnCurso) { return; }
+                resultadoEnCurso = true;
+                pmuPost('personalizador_pdf_ia_trabajo_resultado', {job_id: jobId}, NONCES.ia_trabajo)
+                    .then(function (res) {
+                        if (!cerrado && eventos.onResult) { return eventos.onResult(res.data || {}); }
+                    })
+                    .catch(function (error) {
+                        if (!cerrado && eventos.onError) {
+                            eventos.onError((error && error.message) || 'No se pudo recuperar el resultado de la PC.');
+                        }
+                    })
+                    .then(finalizar);
+                return;
+            }
+            if (datos.estado === 'failed' || datos.estado === 'cancelled') {
+                if (eventos.onTerminal) {
+                    eventos.onTerminal(datos.estado, datos.error || '');
+                }
+                finalizar();
+                return;
+            }
+            agendarConsulta();
+        }
+
+        function consultar() {
+            if (cerrado || !jobId) { return; }
+            if (consultando) {
+                consultaPendiente = true;
+                return;
+            }
+            consultando = true;
+            pmuPost('personalizador_pdf_ia_trabajo_estado', {job_id: jobId}, NONCES.ia_trabajo)
+                .then(function (res) {
+                    if (cerrado) { return; }
+                    if (eventos.onPollOk) { eventos.onPollOk(); }
+                    recibirEstado(res.data || {});
+                })
+                .catch(function (error) {
+                    if (cerrado) { return; }
+                    var mensaje = (error && error.message) || 'No se pudo consultar el estado.';
+                    if (eventos.onPollError) {
+                        eventos.onPollError(mensaje);
+                    }
+                    if (/la pc ya no reconoce este trabajo|permiso denegado o sesion vencida|sesion puede haber vencido|redirigio la solicitud|respuesta que no es json/i.test(mensaje)) {
+                        if (eventos.onError) { eventos.onError(mensaje); }
+                        finalizar();
+                        return;
+                    }
+                    agendarConsulta();
+                })
+                .then(function () {
+                    consultando = false;
+                    if (consultaPendiente && !cerrado) {
+                        consultaPendiente = false;
+                        consultar();
+                    }
+                });
+        }
+
+        pmuPost('personalizador_pdf_ia_trabajo_inicio', formulario, NONCES.ia_trabajo)
+            .then(function (res) {
+                jobId = String((res.data || {}).job_id || '');
+                if (!/^[a-f0-9]{32}$/.test(jobId)) {
+                    throw new Error('La PC no devolvio un identificador de trabajo valido.');
+                }
+                trabajosIAParaCancelar[jobId] = true;
+                if (eventos.onAccepted) { eventos.onAccepted(jobId); }
+                consultar();
+            })
+            .catch(function (error) {
+                if (eventos.onError) {
+                    eventos.onError((error && error.message) || 'No se pudo iniciar el trabajo en la PC.');
+                }
+                finalizar();
+            });
+
+        return {
+            cancelar: function () {
+                if (cerrado || !jobId || cancelacionSolicitada) { return; }
+                cancelacionSolicitada = true;
+                if (eventos.onCancelRequested) { eventos.onCancelRequested(); }
+                pmuPost('personalizador_pdf_ia_trabajo_cancelar', {job_id: jobId}, NONCES.ia_trabajo)
+                    .then(function (res) {
+                        recibirEstado(res.data || {});
+                    })
+                    .catch(function (error) {
+                        cancelacionSolicitada = false;
+                        if (eventos.onCancelError) {
+                            eventos.onCancelError((error && error.message) || 'No se pudo solicitar la cancelacion.');
+                        }
+                    });
+            }
+        };
+    }
+
+    window.addEventListener('beforeunload', function (evento) {
+        if (trabajosIAActivos > 0) {
+            evento.preventDefault();
+            evento.returnValue = '';
+        }
+    });
+    window.addEventListener('pagehide', function () {
+        Object.keys(trabajosIAParaCancelar).forEach(function (jobId) {
+            var fd = new FormData();
+            fd.set('action', 'personalizador_pdf_ia_trabajo_cancelar');
+            fd.set('_wpnonce', NONCES.ia_trabajo || '');
+            fd.set('job_id', jobId);
+            if (navigator.sendBeacon) {
+                if (!navigator.sendBeacon(POST_URL, fd) && window.console && console.warn) {
+                    console.warn('[PersonalizadorPDF] No se pudo enviar la cancelacion al salir; el heartbeat la respaldara.');
+                }
+            } else {
+                fetch(POST_URL, {method: 'POST', body: fd, credentials: 'same-origin', keepalive: true})
+                    .catch(function (error) {
+                        if (window.console && console.warn) {
+                            console.warn('[PersonalizadorPDF] Fallo la cancelacion al salir; el heartbeat la respaldara.', error);
+                        }
+                    });
+            }
+        });
+    });
+
+    var trabajoCadena = null;
+
     $(document).on('click', '.ec-redimensionar-pc-probar', function () {
         var $btn = $(this).prop('disabled', true);
         var $estado = $('.ec-redimensionar-pc-estado').removeClass('ec-ok ec-error');
+        var $cancelar = $('.ec-redimensionar-pc-cancelar').prop('hidden', true).prop('disabled', false);
+        var $progreso = $('.ec-redimensionar-pc-progreso').prop('hidden', true).removeAttr('value');
         var $descarga = $('.ec-redimensionar-pc-descarga').attr('hidden', true);
         var archivo = ($('#ec-redimensionar-pc-imagen')[0] || {}).files;
         var pipeline;
@@ -2005,22 +2204,55 @@ jQuery(function ($) {
         var fd = new FormData();
         fd.append('pipeline', pipeline);
         fd.append('imagen', archivo[0], archivo[0].name);
-        $estado.text('Enviando la imagen a la PC para ejecutar la cadena...');
-        pmuPost('personalizador_pdf_redimensionar_pc', fd, $(this).data('nonce') || '')
-            .then(function (res) {
-                var d = res.data || {};
-                if (!d.imagen_base64) { throw new Error('La PC no devolvio el resultado de la cadena.'); }
-                urlImagenResultado = URL.createObjectURL(blobDesdeBase64(d.imagen_base64));
+        $estado.text('Enviando la imagen a la PC para ponerla en cola...');
+        trabajoCadena = ejecutarTrabajoIA(fd, {
+            onAccepted: function () {
+                $cancelar.prop('hidden', false);
+                $progreso.removeAttr('hidden');
+                $estado.text('Trabajo aceptado por la PC; consultando la cola...');
+            },
+            onState: function (datos) { trabajoIAPintar($estado, $progreso, datos); },
+            onPollError: function (mensaje) {
+                $estado.addClass('ec-error').text('No se pudo actualizar el estado; se reintentara: ' + mensaje);
+            },
+            onPollOk: function () { $estado.removeClass('ec-error'); },
+            onCancelRequested: function () {
+                $cancelar.prop('disabled', true);
+                $estado.text('Cancelacion solicitada; esperando confirmacion de la PC...');
+            },
+            onCancelError: function (mensaje) {
+                $cancelar.prop('disabled', false);
+                $estado.addClass('ec-error').text(mensaje);
+            },
+            onResult: function (d) {
+                if (!d.imagen_base64 || d.mime !== 'image/webp') {
+                    throw new Error('La PC no devolvio un WebP valido de la cadena.');
+                }
+                urlImagenResultado = URL.createObjectURL(blobDesdeBase64(d.imagen_base64, d.mime));
                 $descarga.attr('href', urlImagenResultado)
-                    .attr('download', d.nombre || 'resultado-pc.png')
+                    .attr('download', d.nombre || 'resultado-pc.webp')
                     .find('img').attr('src', urlImagenResultado);
                 $descarga.removeAttr('hidden');
-                $estado.addClass('ec-ok').text(d.detalle || 'Cadena completada; PNG recibido desde la PC.');
-            })
-            .catch(function (err) {
-                $estado.addClass('ec-error').text((err && err.message) || 'No se pudo completar la cadena de procesamiento.');
-            })
-            .then(function () { $btn.prop('disabled', false); });
+                $estado.addClass('ec-ok').text(d.detalle || 'Cadena completada; WebP recibido desde la PC.');
+            },
+            onError: function (mensaje) { $estado.addClass('ec-error').text(mensaje); },
+            onTerminal: function (estado, error) {
+                if (estado === 'cancelled') {
+                    $estado.text('Trabajo cancelado. La PC continuara con el siguiente de la cola.');
+                } else {
+                    $estado.addClass('ec-error').text(error || 'La PC no pudo completar la cadena.');
+                }
+            },
+            onFinish: function () {
+                $btn.prop('disabled', false);
+                $cancelar.prop('hidden', true).prop('disabled', false);
+                $progreso.prop('hidden', true).removeAttr('value');
+                trabajoCadena = null;
+            }
+        });
+    });
+    $(document).on('click', '.ec-redimensionar-pc-cancelar', function () {
+        if (trabajoCadena) { trabajoCadena.cancelar(); }
     });
     window.addEventListener('beforeunload', function () {
         if (urlImagenOriginal) { URL.revokeObjectURL(urlImagenOriginal); }
@@ -2034,6 +2266,7 @@ jQuery(function ($) {
     var inpaintingResultadoUrl = '';
     var inpaintingSelector = null;
     var inpaintingTurno = 0;
+    var trabajoInpainting = null;
     var $inpainting = $('#ec-inpainting');
 
     function inpaintingEstado(mensaje, error, correcto) {
@@ -2182,6 +2415,8 @@ jQuery(function ($) {
             }
             var turno = inpaintingTurno;
             var $btn = $(this).prop('disabled', true);
+            var $cancelar = $inpainting.find('.ec-inpainting-cancelar').prop('hidden', true).prop('disabled', false);
+            var $progreso = $inpainting.find('.ec-inpainting-progreso').prop('hidden', true).removeAttr('value');
             var $descarga = $inpainting.find('.ec-inpainting-descarga').prop('hidden', true);
             if (inpaintingResultadoUrl) {
                 URL.revokeObjectURL(inpaintingResultadoUrl);
@@ -2194,13 +2429,41 @@ jQuery(function ($) {
                 tareas: [{tipo: 'rellenar_huecos', motor: motor}]
             }));
             fd.append('imagen', inpaintingBlob, 'lienzo.webp');
-            inpaintingEstado('Enviando el lienzo WebP a la PC...');
-            pmuPost('personalizador_pdf_redimensionar_pc', fd, $(this).data('nonce') || '')
-                .then(function (res) {
+            inpaintingEstado('Enviando el lienzo WebP a la PC para ponerlo en cola...');
+            $inpainting.find('#ec-inpainting-imagen, #ec-inpainting-ancho, #ec-inpainting-alto, #ec-inpainting-motor, .ec-inpainting-abrir')
+                .prop('disabled', true);
+            trabajoInpainting = ejecutarTrabajoIA(fd, {
+                onAccepted: function () {
                     if (turno !== inpaintingTurno) { return; }
-                    var datos = res.data || {};
+                    $cancelar.prop('hidden', false);
+                    $progreso.removeAttr('hidden');
+                    inpaintingEstado('Trabajo aceptado por la PC; consultando la cola...');
+                },
+                onState: function (datos) {
+                    if (turno === inpaintingTurno) { trabajoIAPintar($inpainting.find('.ec-inpainting-estado'), $progreso, datos); }
+                },
+                onPollError: function (mensaje) {
+                    if (turno === inpaintingTurno) {
+                        inpaintingEstado('No se pudo actualizar el estado; se reintentara: ' + mensaje, true);
+                    }
+                },
+                onPollOk: function () {
+                    if (turno === inpaintingTurno) {
+                        $inpainting.find('.ec-inpainting-estado').removeClass('ec-error');
+                    }
+                },
+                onCancelRequested: function () {
+                    $cancelar.prop('disabled', true);
+                    inpaintingEstado('Cancelacion solicitada; esperando confirmacion de la PC...');
+                },
+                onCancelError: function (mensaje) {
+                    $cancelar.prop('disabled', false);
+                    inpaintingEstado(mensaje, true);
+                },
+                onResult: function (datos) {
+                    if (turno !== inpaintingTurno) { return; }
                     if (!datos.imagen_base64 || datos.mime !== 'image/webp') {
-                        throw new Error('La PC no devolvio un WebP de salida.');
+                        throw new Error('La PC no devolvio un WebP de salida valido.');
                     }
                     var salida = blobDesdeBase64(datos.imagen_base64, datos.mime);
                     return inpaintingTieneHuecos(salida).then(function (tieneHuecos) {
@@ -2216,14 +2479,32 @@ jQuery(function ($) {
                             .attr('src', inpaintingResultadoUrl).removeAttr('hidden');
                         inpaintingEstado(datos.detalle || 'Relleno recibido desde la PC.', false, true);
                     });
-                })
-                .catch(function (error) {
+                },
+                onError: function (mensaje) {
+                    if (turno === inpaintingTurno) { inpaintingEstado(mensaje, true); }
+                },
+                onTerminal: function (estado, error) {
                     if (turno !== inpaintingTurno) { return; }
-                    inpaintingEstado((error && error.message) || 'No se pudo completar el inpainting.', true);
-                })
-                .then(function () {
-                    if (turno === inpaintingTurno) { $btn.prop('disabled', false); }
-                });
+                    if (estado === 'cancelled') {
+                        inpaintingEstado('Trabajo cancelado. La PC continuara con el siguiente de la cola.');
+                    } else {
+                        inpaintingEstado(error || 'La PC no pudo completar el inpainting.', true);
+                    }
+                },
+                onFinish: function () {
+                    if (turno !== inpaintingTurno) { return; }
+                    $btn.prop('disabled', !inpaintingBlob);
+                    $cancelar.prop('hidden', true).prop('disabled', false);
+                    $progreso.prop('hidden', true).removeAttr('value');
+                    $inpainting.find('#ec-inpainting-imagen, #ec-inpainting-ancho, #ec-inpainting-alto, #ec-inpainting-motor, .ec-inpainting-abrir')
+                        .prop('disabled', false);
+                    trabajoInpainting = null;
+                }
+            });
+        });
+
+        $(document).on('click', '.ec-inpainting-cancelar', function () {
+            if (trabajoInpainting) { trabajoInpainting.cancelar(); }
         });
 
         window.addEventListener('beforeunload', function () {

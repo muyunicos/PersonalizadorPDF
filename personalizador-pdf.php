@@ -97,6 +97,10 @@ class Personalizador_PDF_Plugin
         // Prueba aislada Hostinger -> Cloudflare Tunnel -> PC local.
         add_action('admin_post_personalizador_pdf_conexion_pc', [$this, 'handle_conexion_pc']);
         add_action('admin_post_personalizador_pdf_redimensionar_pc', [$this, 'handle_redimensionar_pc']);
+        add_action('admin_post_personalizador_pdf_ia_trabajo_inicio', [$this, 'handle_ia_trabajo_inicio']);
+        add_action('admin_post_personalizador_pdf_ia_trabajo_estado', [$this, 'handle_ia_trabajo_estado']);
+        add_action('admin_post_personalizador_pdf_ia_trabajo_cancelar', [$this, 'handle_ia_trabajo_cancelar']);
+        add_action('admin_post_personalizador_pdf_ia_trabajo_resultado', [$this, 'handle_ia_trabajo_resultado']);
         add_action('admin_post_personalizador_pdf_guardar_predeterminados_pc', [$this, 'handle_guardar_predeterminados_pc']);
         add_action('admin_post_personalizador_pdf_ia_config', [$this, 'handle_ia_config_guardar']);
 
@@ -4385,9 +4389,8 @@ class Personalizador_PDF_Plugin
     }
 
     /** Pruebas admin-post del servicio local: imagen temporal, sin persistir datos. */
-    public function handle_redimensionar_pc()
+    private function preparar_entrada_ia_pc(): array
     {
-        $this->seguridad('personalizador_pdf_redimensionar_pc');
         $config = $this->ia_config();
         $base = $config['url'];
         $esPipeline = array_key_exists('pipeline', $_POST);
@@ -4445,6 +4448,312 @@ class Personalizador_PDF_Plugin
         } catch (RuntimeException $error) {
             $this->responder(false, [], $error->getMessage());
         }
+
+        return [
+            'config' => $config,
+            'base' => $base,
+            'es_pipeline' => $esPipeline,
+            'pipeline' => $pipeline,
+            'es_inpainting' => $esInpainting,
+            'ancho' => $ancho,
+            'alto' => $alto,
+            'modo' => $modo,
+            'ancho_entrada' => $anchoEntrada,
+            'alto_entrada' => $altoEntrada,
+            'bytes_webp' => $bytesWebp,
+        ];
+    }
+
+    private function solicitar_estado_ia_pc(string $jobId, bool $cancelar = false): array
+    {
+        $config = $this->ia_config();
+        if ($config['token'] === '') {
+            $this->responder(false, [], 'Falta configurar el token del Servicio IA de la PC.');
+        }
+        $url = $config['url'] . '/jobs/' . rawurlencode($jobId) . ($cancelar ? '/cancel' : '');
+        $opciones = [
+            'timeout' => 8,
+            'redirection' => 0,
+            'headers' => [
+                'Accept' => 'application/json',
+                'X-PMU-Token' => $config['token'],
+            ],
+            'limit_response_size' => 65536,
+        ];
+        $respuesta = $cancelar
+            ? wp_remote_post($url, $opciones)
+            : wp_remote_get($url, $opciones);
+        if (is_wp_error($respuesta)) {
+            $this->responder(false, [], 'No se pudo consultar la PC: ' . $respuesta->get_error_message());
+        }
+        $codigo = (int)wp_remote_retrieve_response_code($respuesta);
+        $datos = json_decode((string)wp_remote_retrieve_body($respuesta), true);
+        if ($codigo === 404) {
+            $this->responder(false, [], 'La PC ya no reconoce este trabajo. Puede haberse reiniciado el servicio; inicia otra prueba.');
+        }
+        if ($codigo !== 200 || !is_array($datos) || empty($datos['ok'])) {
+            $detalle = is_array($datos) ? sanitize_text_field((string)($datos['error'] ?? '')) : '';
+            $this->responder(false, [], $detalle !== ''
+                ? 'La PC no pudo consultar el trabajo: ' . $detalle
+                : 'La PC devolvio una respuesta invalida al consultar el trabajo (HTTP ' . $codigo . ').');
+        }
+        $estados = ['queued', 'running', 'cancelling', 'completed', 'failed', 'cancelled'];
+        $estado = (string)($datos['estado'] ?? '');
+        if (!hash_equals($jobId, (string)($datos['job_id'] ?? ''))
+            || !in_array($estado, $estados, true)) {
+            $this->responder(false, [], 'La PC devolvio un estado de trabajo invalido.');
+        }
+        $numeroOpcional = static function (array $fuente, string $clave, int $minimo, int $maximo): ?int {
+            if (!array_key_exists($clave, $fuente) || $fuente[$clave] === null) {
+                return null;
+            }
+            if (!is_numeric($fuente[$clave])) {
+                return null;
+            }
+            $valor = (int)$fuente[$clave];
+            return $valor >= $minimo && $valor <= $maximo ? $valor : null;
+        };
+        $porcentaje = $numeroOpcional($datos, 'porcentaje', 0, 95);
+        $eta = $numeroOpcional($datos, 'eta_seg', 0, 86400);
+        return [
+            'job_id' => $jobId,
+            'estado' => $estado,
+            'fase' => sanitize_text_field((string)($datos['fase'] ?? '')),
+            'posicion' => $numeroOpcional($datos, 'posicion', 1, 100000),
+            'transcurrido_seg' => $numeroOpcional($datos, 'transcurrido_seg', 0, 86400),
+            'porcentaje' => $porcentaje,
+            'eta_seg' => $eta,
+            'estimacion_aproximada' => $eta !== null && !empty($datos['estimacion_aproximada']),
+            'error' => sanitize_text_field((string)($datos['error'] ?? '')),
+        ];
+    }
+
+    private function clave_trabajo_ia_pc(string $jobId): string
+    {
+        return 'pmu_ia_trabajo_' . (int)get_current_user_id() . '_' . $jobId;
+    }
+
+    private function contexto_trabajo_ia_pc(string $jobId): array
+    {
+        $contexto = get_transient($this->clave_trabajo_ia_pc($jobId));
+        if (!is_array($contexto)) {
+            $this->responder(false, [], 'Este trabajo no pertenece a esta sesion del administrador o ya vencio.');
+        }
+        return $contexto;
+    }
+
+    public function handle_ia_trabajo_inicio()
+    {
+        $this->seguridad('personalizador_pdf_ia_trabajo');
+        $entrada = $this->preparar_entrada_ia_pc();
+        $config = $entrada['config'];
+        $headers = [
+            'Accept' => 'application/json',
+            'Content-Type' => 'image/webp',
+            'X-PMU-Token' => $config['token'],
+            'X-PMU-Operacion' => $entrada['es_pipeline'] ? 'procesar' : 'redimensionar',
+        ];
+        if ($entrada['es_pipeline']) {
+            $headers['X-PMU-Pipeline'] = $entrada['pipeline'];
+        } else {
+            $headers['X-PMU-Ancho'] = (string)$entrada['ancho'];
+            $headers['X-PMU-Alto'] = (string)$entrada['alto'];
+            $headers['X-PMU-Modo'] = $entrada['modo'];
+        }
+        $respuesta = wp_remote_post($entrada['base'] . '/jobs', [
+            'timeout' => 15,
+            'redirection' => 0,
+            'headers' => $headers,
+            'body' => $entrada['bytes_webp'],
+            'limit_response_size' => 65536,
+        ]);
+        if (is_wp_error($respuesta)) {
+            $this->responder(false, [], 'No se pudo iniciar el trabajo en la PC: ' . $respuesta->get_error_message());
+        }
+        $codigo = (int)wp_remote_retrieve_response_code($respuesta);
+        $datos = json_decode((string)wp_remote_retrieve_body($respuesta), true);
+        if ($codigo !== 202 || !is_array($datos) || empty($datos['ok'])) {
+            $detalle = is_array($datos) ? sanitize_text_field((string)($datos['error'] ?? '')) : '';
+            $this->responder(false, [], $detalle !== ''
+                ? 'La PC rechazo el trabajo: ' . $detalle
+                : 'La PC devolvio una respuesta invalida al iniciar el trabajo (HTTP ' . $codigo . ').');
+        }
+        $jobId = (string)($datos['job_id'] ?? '');
+        if (!preg_match('/\A[a-f0-9]{32}\z/', $jobId)) {
+            $this->responder(false, [], 'La PC devolvio un identificador de trabajo invalido.');
+        }
+        $contexto = [
+            'es_pipeline' => $entrada['es_pipeline'],
+            'pipeline' => $entrada['pipeline'],
+            'es_inpainting' => $entrada['es_inpainting'],
+            'ancho' => $entrada['ancho'],
+            'alto' => $entrada['alto'],
+            'modo' => $entrada['modo'],
+            'ancho_entrada' => $entrada['ancho_entrada'],
+            'alto_entrada' => $entrada['alto_entrada'],
+        ];
+        if (!set_transient($this->clave_trabajo_ia_pc($jobId), $contexto, 1800)) {
+            $cancelacion = wp_remote_post($entrada['base'] . '/jobs/' . rawurlencode($jobId) . '/cancel', [
+                'timeout' => 8,
+                'redirection' => 0,
+                'headers' => [
+                    'Accept' => 'application/json',
+                    'X-PMU-Token' => $config['token'],
+                ],
+                'limit_response_size' => 65536,
+            ]);
+            $detalle = is_wp_error($cancelacion)
+                ? ' No se pudo confirmar su cancelacion: ' . $cancelacion->get_error_message()
+                : ((int)wp_remote_retrieve_response_code($cancelacion) !== 200
+                    ? ' La PC no confirmo su cancelacion.'
+                    : ' La PC confirmo su cancelacion.');
+            $this->responder(false, [], 'No se pudo guardar el contexto del trabajo.' . $detalle);
+        }
+        $this->responder(true, [
+            'job_id' => $jobId,
+            'estado' => 'queued',
+        ]);
+    }
+
+    public function handle_ia_trabajo_estado()
+    {
+        $this->seguridad('personalizador_pdf_ia_trabajo');
+        $jobId = strtolower(sanitize_text_field((string)wp_unslash($_POST['job_id'] ?? '')));
+        if (!preg_match('/\A[a-f0-9]{32}\z/', $jobId)) {
+            $this->responder(false, [], 'El identificador del trabajo no es valido.');
+        }
+        $this->contexto_trabajo_ia_pc($jobId);
+        $this->responder(true, $this->solicitar_estado_ia_pc($jobId));
+    }
+
+    public function handle_ia_trabajo_cancelar()
+    {
+        $this->seguridad('personalizador_pdf_ia_trabajo');
+        $jobId = strtolower(sanitize_text_field((string)wp_unslash($_POST['job_id'] ?? '')));
+        if (!preg_match('/\A[a-f0-9]{32}\z/', $jobId)) {
+            $this->responder(false, [], 'El identificador del trabajo no es valido.');
+        }
+        $this->contexto_trabajo_ia_pc($jobId);
+        $this->responder(true, $this->solicitar_estado_ia_pc($jobId, true));
+    }
+
+    private function info_imagen_pc(string $bytes)
+    {
+        set_error_handler(static function () {
+            return true;
+        });
+        try {
+            $info = getimagesizefromstring($bytes);
+        } finally {
+            restore_error_handler();
+        }
+        return is_array($info) ? $info : false;
+    }
+
+    public function handle_ia_trabajo_resultado()
+    {
+        $this->seguridad('personalizador_pdf_ia_trabajo');
+        $jobId = strtolower(sanitize_text_field((string)wp_unslash($_POST['job_id'] ?? '')));
+        if (!preg_match('/\A[a-f0-9]{32}\z/', $jobId)) {
+            $this->responder(false, [], 'El identificador del trabajo no es valido.');
+        }
+        $contexto = $this->contexto_trabajo_ia_pc($jobId);
+        $estado = $this->solicitar_estado_ia_pc($jobId);
+        if ($estado['estado'] !== 'completed') {
+            $this->responder(false, [], 'El trabajo todavia no termino (estado: ' . $estado['estado'] . ').');
+        }
+        $config = $this->ia_config();
+        if ($config['token'] === '') {
+            $this->responder(false, [], 'Falta configurar el token del Servicio IA de la PC.');
+        }
+        $respuesta = wp_remote_get($config['url'] . '/jobs/' . rawurlencode($jobId) . '/result', [
+            'timeout' => 30,
+            'redirection' => 0,
+            'headers' => [
+                'Accept' => 'image/webp',
+                'X-PMU-Token' => $config['token'],
+            ],
+            'limit_response_size' => 16 * 1024 * 1024 + 1,
+        ]);
+        if (is_wp_error($respuesta)) {
+            $this->responder(false, [], 'No se pudo recuperar el resultado desde la PC: ' . $respuesta->get_error_message());
+        }
+        $codigo = (int)wp_remote_retrieve_response_code($respuesta);
+        $salida = (string)wp_remote_retrieve_body($respuesta);
+        if ($codigo !== 200) {
+            $errorRemoto = json_decode($salida, true);
+            $detalle = is_array($errorRemoto)
+                ? sanitize_text_field((string)($errorRemoto['error'] ?? ''))
+                : '';
+            $this->responder(false, [], $detalle !== ''
+                ? 'La PC no pudo entregar el resultado: ' . $detalle
+                : 'La PC no pudo entregar el resultado (HTTP ' . $codigo . ').');
+        }
+        if (strlen($salida) > 16 * 1024 * 1024) {
+            $this->responder(false, [], 'El WebP devuelto supera el limite de 16 MB para esta prueba.');
+        }
+        $infoSalida = $salida !== '' ? $this->info_imagen_pc($salida) : false;
+        $anchoSalida = is_array($infoSalida) ? (int)$infoSalida[0] : 0;
+        $altoSalida = is_array($infoSalida) ? (int)$infoSalida[1] : 0;
+        $esWebpSalida = substr($salida, 0, 4) === 'RIFF' && substr($salida, 8, 4) === 'WEBP'
+            && is_array($infoSalida) && (string)($infoSalida['mime'] ?? '') === 'image/webp';
+        $salidaInvalida = !$esWebpSalida || $anchoSalida < 1 || $altoSalida < 1
+            || $anchoSalida > 3000 || $altoSalida > 3000 || $anchoSalida * $altoSalida > 9000000;
+        if (!empty($contexto['es_inpainting'])) {
+            $salidaInvalida = $salidaInvalida
+                || $anchoSalida !== (int)($contexto['ancho_entrada'] ?? 0)
+                || $altoSalida !== (int)($contexto['alto_entrada'] ?? 0);
+        } elseif (empty($contexto['es_pipeline'])) {
+            $salidaInvalida = $salidaInvalida
+                || $anchoSalida !== (int)($contexto['ancho'] ?? 0)
+                || $altoSalida !== (int)($contexto['alto'] ?? 0);
+        }
+        if ($salidaInvalida) {
+            $this->responder(false, [], !empty($contexto['es_inpainting'])
+                ? 'La PC no devolvio un WebP valido del mismo tamaño que el lienzo.'
+                : 'La PC no devolvio un WebP valido con las dimensiones permitidas.');
+        }
+        $nombreSalida = '';
+        $detalle = '';
+        if (!empty($contexto['es_pipeline'])) {
+            $datosPipeline = json_decode((string)wp_remote_retrieve_header($respuesta, 'x-pmu-resultado'), true);
+            if (!is_array($datosPipeline) || !isset($datosPipeline['tareas']) || !is_array($datosPipeline['tareas'])) {
+                $this->responder(false, [], 'La PC no devolvio los metadatos de la cadena procesada.');
+            }
+            $nombreSalida = !empty($contexto['es_inpainting'])
+                ? 'prueba-pc-inpainting-' . $anchoSalida . 'x' . $altoSalida . '.webp'
+                : 'prueba-pc-cadena-' . $anchoSalida . 'x' . $altoSalida . '.webp';
+            $detalle = $this->detalle_pipeline_pc($datosPipeline, $anchoSalida, $altoSalida);
+        } else {
+            $modo = (string)($contexto['modo'] ?? '');
+            $nombreModo = $modo === 'foto' ? 'foto' : 'anime';
+            $modelo = $modo === 'foto' ? 'realesr-general-x4v3' : 'RealESRGAN_x4plus_anime_6B';
+            $nombreSalida = 'prueba-pc-' . $nombreModo . '-' . $anchoSalida . 'x' . $altoSalida . '.webp';
+            $detalle = 'Superresolucion ' . $modelo . ' recibida: ' . $anchoSalida . ' x ' . $altoSalida . ' px.';
+        }
+        $this->responder(true, [
+            'imagen_base64' => base64_encode($salida),
+            'nombre' => $nombreSalida,
+            'detalle' => $detalle,
+            'mime' => 'image/webp',
+        ]);
+    }
+
+    public function handle_redimensionar_pc()
+    {
+        $this->seguridad('personalizador_pdf_redimensionar_pc');
+        $entrada = $this->preparar_entrada_ia_pc();
+        $config = $entrada['config'];
+        $base = $entrada['base'];
+        $esPipeline = $entrada['es_pipeline'];
+        $pipeline = $entrada['pipeline'];
+        $esInpainting = $entrada['es_inpainting'];
+        $ancho = $entrada['ancho'];
+        $alto = $entrada['alto'];
+        $modo = $entrada['modo'];
+        $anchoEntrada = $entrada['ancho_entrada'];
+        $altoEntrada = $entrada['alto_entrada'];
+        $bytesWebp = $entrada['bytes_webp'];
         $headers = [
             'Accept' => 'image/webp',
             'Content-Type' => 'image/webp',
@@ -4479,7 +4788,7 @@ class Personalizador_PDF_Plugin
                 ? 'La PC no pudo procesar la imagen: ' . $detalle
                 : 'La PC no pudo procesar la imagen (HTTP ' . $codigo . ').');
         }
-        $infoSalida = $salida !== '' ? @getimagesizefromstring($salida) : false;
+        $infoSalida = $salida !== '' ? $this->info_imagen_pc($salida) : false;
         $anchoSalida = is_array($infoSalida) ? (int)$infoSalida[0] : 0;
         $altoSalida = is_array($infoSalida) ? (int)$infoSalida[1] : 0;
         $esWebpSalida = substr($salida, 0, 4) === 'RIFF' && substr($salida, 8, 4) === 'WEBP'
@@ -6487,6 +6796,7 @@ JS;
                 $local['nonceAccion']['item_regenerar'] = wp_create_nonce('personalizador_pdf_item_regenerar');
             } else {
                 $local['nonceAccion']['smoke'] = wp_create_nonce('personalizador_pdf_smoke');
+                $local['nonceAccion']['ia_trabajo'] = wp_create_nonce('personalizador_pdf_ia_trabajo');
             }
             wp_localize_script('personalizador-pdf', 'PersonalizadorPDF', $local);
             return;

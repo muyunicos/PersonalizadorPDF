@@ -109,6 +109,7 @@ $token_ia_configurado = trim((string)($config_ia['token'] ?? '')) !== '';
     <h3>Procesamiento de tareas en PC</h3>
     <p class="description">La PC procesa siempre en este orden: quitar fondo y despues escalar. Las opciones que omitas en el JSON se completan con los valores predeterminados del servicio. WordPress convierte las imagenes a WebP antes de enviarlas y rechaza respuestas que no sean WebP; el tunel debe apuntar al listener actualizado.</p>
     <p class="description">La primera prueba de cada modelo puede tardar mas al cargarlo. Usa solo imagenes de prueba no sensibles.</p>
+    <p class="description">Los trabajos de imagen se aceptan sin mantener abierta la inferencia: la PC procesa uno a la vez y admite hasta cinco en espera, en orden FIFO. Puedes cancelar uno en cola; si ya esta activo, la PC descarta su salida al alcanzar un punto seguro y luego continua con el siguiente. Al salir se solicita la cancelacion y el heartbeat sirve de respaldo.</p>
     <div class="ec-pc-pestanas" role="tablist" aria-label="Opciones de procesamiento">
         <button type="button" class="button ec-pc-pestana ec-pc-pestana-activa" role="tab"
                 id="ec-pc-tab-escalado" aria-selected="true" aria-controls="ec-pc-panel-escalado"
@@ -228,11 +229,12 @@ $token_ia_configurado = trim((string)($config_ia['token'] ?? '')) !== '';
         <input type="file" id="ec-redimensionar-pc-imagen" accept="image/png,image/jpeg,image/gif,image/webp">
     </p>
     <p>
-        <button type="button" class="button button-primary ec-redimensionar-pc-probar"
-                data-nonce="<?php echo esc_attr(wp_create_nonce('personalizador_pdf_redimensionar_pc')); ?>">
+        <button type="button" class="button button-primary ec-redimensionar-pc-probar">
             Procesar imagen en la PC
         </button>
+        <button type="button" class="button ec-redimensionar-pc-cancelar" hidden>Cancelar trabajo</button>
         <span class="ec-redimensionar-pc-estado" aria-live="polite"></span>
+        <progress class="ec-redimensionar-pc-progreso" max="100" value="0" hidden></progress>
     </p>
     <div class="ec-pc-vistas" aria-live="polite">
         <figure class="ec-pc-vista">
@@ -279,12 +281,12 @@ $token_ia_configurado = trim((string)($config_ia['token'] ?? '')) !== '';
         <button type="button" class="button ec-inpainting-abrir">Acomodar en el lienzo</button>
     </p>
     <p>
-        <button type="button" class="button button-primary ec-inpainting-probar"
-                data-nonce="<?php echo esc_attr(wp_create_nonce('personalizador_pdf_redimensionar_pc')); ?>"
-                disabled>
+        <button type="button" class="button button-primary ec-inpainting-probar" disabled>
             Probar relleno en la PC
         </button>
+        <button type="button" class="button ec-inpainting-cancelar" hidden>Cancelar trabajo</button>
         <span class="ec-inpainting-estado" aria-live="polite"></span>
+        <progress class="ec-inpainting-progreso" max="100" value="0" hidden></progress>
     </p>
     <div class="ec-pc-vistas ec-inpainting-vistas" aria-live="polite" hidden>
         <figure class="ec-pc-vista">

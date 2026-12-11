@@ -45,6 +45,9 @@ delete global.document; delete global.localStorage;
 
 Ejemplos: la seccion de runtime de `tests/biblioteca-contrato.test.js`.
 
+La cola de las pruebas IA se ejecuta sin navegador en `tests/ia-trabajos-ui.test.js`:
+usa el gestor y formateador reales de `admin.js` con solicitudes y temporizadores controlados.
+
 Para componentes async que necesitan imagen:
 ```js
 global.Image = class {
@@ -92,6 +95,7 @@ process.exit(1);
 
 ```powershell
 node tests/<suite>.test.js              # una suite
+node tests/ia-trabajos-ui.test.js       # cola, polling, cancelacion y resultado IA
 Get-ChildItem tests/*.test.js | ForEach-Object { node $_.FullName }   # todas
 node tests/ficha-pedido.browser.js      # navegador (requiere el lab)
 ```
