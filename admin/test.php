@@ -229,7 +229,9 @@ $token_ia_configurado = trim((string)($config_ia['token'] ?? '')) !== '';
         <input type="file" id="ec-redimensionar-pc-imagen" accept="image/png,image/jpeg,image/gif,image/webp">
     </p>
     <p>
-        <button type="button" class="button button-primary ec-redimensionar-pc-probar">
+        <button type="button" class="button button-primary ec-redimensionar-pc-probar"
+                data-nonce="<?php echo esc_attr(wp_create_nonce('personalizador_pdf_redimensionar_pc')); ?>"
+                data-job-nonce="<?php echo esc_attr(wp_create_nonce('personalizador_pdf_ia_trabajo')); ?>">
             Procesar imagen en la PC
         </button>
         <button type="button" class="button ec-redimensionar-pc-cancelar" hidden>Cancelar trabajo</button>
@@ -281,7 +283,10 @@ $token_ia_configurado = trim((string)($config_ia['token'] ?? '')) !== '';
         <button type="button" class="button ec-inpainting-abrir">Acomodar en el lienzo</button>
     </p>
     <p>
-        <button type="button" class="button button-primary ec-inpainting-probar" disabled>
+        <button type="button" class="button button-primary ec-inpainting-probar"
+                data-nonce="<?php echo esc_attr(wp_create_nonce('personalizador_pdf_redimensionar_pc')); ?>"
+                data-job-nonce="<?php echo esc_attr(wp_create_nonce('personalizador_pdf_ia_trabajo')); ?>"
+                disabled>
             Probar relleno en la PC
         </button>
         <button type="button" class="button ec-inpainting-cancelar" hidden>Cancelar trabajo</button>

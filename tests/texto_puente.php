@@ -1028,6 +1028,11 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
         case 'ia_trabajo_resultado_grande':
         case 'ia_trabajo_resultado_error_remoto':
             break;
+        case 'ia_nonce_assets':
+            $localizado = (array)($GLOBALS['test_localizados']['personalizador-pdf#PersonalizadorPDF'] ?? []);
+            check('pestana Test: localiza nonce para trabajos IA',
+                (string)($localizado['nonceAccion']['ia_trabajo'] ?? '') === 'nonce');
+            break;
         case 'ia_trabajo_sin_nonce':
             check('trabajo IA: rechaza nonce invalido sin llamar a la PC',
                 is_array($json) && empty($json['success']) && empty($GLOBALS['test_remote_get']));
@@ -5147,6 +5152,11 @@ switch ($fase) {
             putenv('PD_PUENTE_SIN_CAP=1');
         }
         $p->handle_ia_trabajo_estado();
+        break;
+
+    case 'ia_nonce_assets':
+        $_GET['tab'] = 'test';
+        $p->enqueue_assets('toplevel_page_personalizador-pdf');
         break;
 
     case 'ia_trabajo_estado':

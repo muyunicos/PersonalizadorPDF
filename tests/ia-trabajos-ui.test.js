@@ -33,7 +33,7 @@ function crearEntorno(post) {
     const timers = new Map();
     const trabajos = {};
     const contexto = {
-        NONCES: {ia_trabajo: 'nonce-seguro'},
+        NONCES: {},
         pmuPost: post,
         trabajosIAActivos: 0,
         trabajosIAParaCancelar: trabajos,
@@ -108,7 +108,7 @@ async function main() {
         onState: datos => estados.push(datos),
         onTerminal: valor => { cancelado = valor; },
         onFinish: () => { finalizado++; }
-    });
+    }, 'nonce-seguro');
     await vaciarPromesas();
     assert.deepStrictEqual(llamadas.map(llamada => llamada.accion), [
         'personalizador_pdf_ia_trabajo_inicio',
@@ -116,7 +116,7 @@ async function main() {
     ]);
     assert.strictEqual(llamadas[0].nonce, 'nonce-seguro');
     assert.strictEqual(entorno.contexto.trabajosIAActivos, 1);
-    assert.strictEqual(entorno.trabajos['0123456789abcdef0123456789abcdef'], true);
+    assert.strictEqual(entorno.trabajos['0123456789abcdef0123456789abcdef'], 'nonce-seguro');
     assert.match(entorno.contexto.textoEstadoIA(estados[0]), /En cola \(posicion 2\)/);
     assert.doesNotMatch(entorno.contexto.textoEstadoIA(estados[0]), /faltan aprox/);
     controlador.cancelar();
@@ -126,6 +126,7 @@ async function main() {
     assert.strictEqual(entorno.contexto.trabajosIAActivos, 0);
     assert.strictEqual(Object.keys(entorno.trabajos).length, 0);
     assert.strictEqual(llamadas[2].accion, 'personalizador_pdf_ia_trabajo_cancelar');
+    assert.strictEqual(llamadas.every(llamada => llamada.nonce === 'nonce-seguro'), true);
 
     const estadosCancelacion = [];
     let estadoActivo = 0;
@@ -145,7 +146,7 @@ async function main() {
         onState: datos => estadosCancelacion.push(datos.estado),
         onTerminal: valor => { cancelado = valor; },
         onFinish: () => { finalizado++; }
-    });
+    }, 'nonce-seguro');
     await vaciarPromesas();
     controladorActivo.cancelar();
     await vaciarPromesas();
@@ -173,7 +174,7 @@ async function main() {
     completado.contexto.ejecutarTrabajoIA({}, {
         onResult: datos => flujo.push(datos.mime),
         onFinish: () => flujo.push('finish')
-    });
+    }, 'nonce-seguro');
     await vaciarPromesas();
     await vaciarPromesas();
     assert.deepStrictEqual(llamadasCompletado.map(llamada => llamada.accion), [
@@ -203,7 +204,7 @@ async function main() {
     });
     reintento.contexto.ejecutarTrabajoIA({}, {
         onPollError: mensaje => errores.push(mensaje)
-    });
+    }, 'nonce-seguro');
     await vaciarPromesas();
     assert.deepStrictEqual(errores, ['conexion interrumpida']);
     assert.strictEqual(reintento.avanzarTimer(), true);
@@ -220,7 +221,7 @@ async function main() {
     noExiste.contexto.ejecutarTrabajoIA({}, {
         onError: mensaje => errorTerminal.push(mensaje),
         onFinish: () => errorTerminal.push('finish')
-    });
+    }, 'nonce-seguro');
     await vaciarPromesas();
     assert.strictEqual(errorTerminal.length, 2);
     assert.strictEqual(errorTerminal[1], 'finish');
@@ -235,8 +236,8 @@ async function main() {
     }
     const salidaCtx = {
         trabajosIAActivos: 1,
-        trabajosIAParaCancelar: {'0123456789abcdef0123456789abcdef': true},
-        NONCES: {ia_trabajo: 'nonce-seguro'},
+        trabajosIAParaCancelar: {'0123456789abcdef0123456789abcdef': 'nonce-seguro'},
+        NONCES: {},
         POST_URL: '/wp-admin/admin-post.php',
         FormData: FormDataFalso,
         navigator: {
@@ -267,7 +268,7 @@ async function main() {
     assert.strictEqual(salidas[0].datos._wpnonce, 'nonce-seguro');
     assert.strictEqual(salidas[0].datos.job_id, '0123456789abcdef0123456789abcdef');
 
-    console.log('IA TRABAJOS UI OK (33 checks)');
+    console.log('IA TRABAJOS UI OK (34 checks)');
 }
 
 main().catch(error => {

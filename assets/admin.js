@@ -2012,7 +2012,13 @@ jQuery(function ($) {
         }
     }
 
-    function ejecutarTrabajoIA(formulario, eventos) {
+    function ejecutarTrabajoIA(formulario, eventos, nonce) {
+        nonce = String(nonce || NONCES.ia_trabajo || '');
+        if (!nonce) {
+            if (eventos.onError) { eventos.onError('No se encontro el nonce de la sesion. Recarga la pagina y reintenta.'); }
+            if (eventos.onFinish) { eventos.onFinish(); }
+            return {cancelar: function () {}};
+        }
         var jobId = '';
         var cerrado = false;
         var cancelacionSolicitada = false;
@@ -2046,7 +2052,7 @@ jQuery(function ($) {
             if (datos.estado === 'completed') {
                 if (resultadoEnCurso) { return; }
                 resultadoEnCurso = true;
-                pmuPost('personalizador_pdf_ia_trabajo_resultado', {job_id: jobId}, NONCES.ia_trabajo)
+                pmuPost('personalizador_pdf_ia_trabajo_resultado', {job_id: jobId}, nonce)
                     .then(function (res) {
                         if (!cerrado && eventos.onResult) { return eventos.onResult(res.data || {}); }
                     })
@@ -2075,7 +2081,7 @@ jQuery(function ($) {
                 return;
             }
             consultando = true;
-            pmuPost('personalizador_pdf_ia_trabajo_estado', {job_id: jobId}, NONCES.ia_trabajo)
+            pmuPost('personalizador_pdf_ia_trabajo_estado', {job_id: jobId}, nonce)
                 .then(function (res) {
                     if (cerrado) { return; }
                     if (eventos.onPollOk) { eventos.onPollOk(); }
@@ -2103,13 +2109,13 @@ jQuery(function ($) {
                 });
         }
 
-        pmuPost('personalizador_pdf_ia_trabajo_inicio', formulario, NONCES.ia_trabajo)
+        pmuPost('personalizador_pdf_ia_trabajo_inicio', formulario, nonce)
             .then(function (res) {
                 jobId = String((res.data || {}).job_id || '');
                 if (!/^[a-f0-9]{32}$/.test(jobId)) {
                     throw new Error('La PC no devolvio un identificador de trabajo valido.');
                 }
-                trabajosIAParaCancelar[jobId] = true;
+                trabajosIAParaCancelar[jobId] = nonce;
                 if (eventos.onAccepted) { eventos.onAccepted(jobId); }
                 consultar();
             })
@@ -2125,7 +2131,7 @@ jQuery(function ($) {
                 if (cerrado || !jobId || cancelacionSolicitada) { return; }
                 cancelacionSolicitada = true;
                 if (eventos.onCancelRequested) { eventos.onCancelRequested(); }
-                pmuPost('personalizador_pdf_ia_trabajo_cancelar', {job_id: jobId}, NONCES.ia_trabajo)
+                pmuPost('personalizador_pdf_ia_trabajo_cancelar', {job_id: jobId}, nonce)
                     .then(function (res) {
                         recibirEstado(res.data || {});
                     })
@@ -2149,7 +2155,7 @@ jQuery(function ($) {
         Object.keys(trabajosIAParaCancelar).forEach(function (jobId) {
             var fd = new FormData();
             fd.set('action', 'personalizador_pdf_ia_trabajo_cancelar');
-            fd.set('_wpnonce', NONCES.ia_trabajo || '');
+            fd.set('_wpnonce', trabajosIAParaCancelar[jobId]);
             fd.set('job_id', jobId);
             if (navigator.sendBeacon) {
                 if (!navigator.sendBeacon(POST_URL, fd) && window.console && console.warn) {
@@ -2204,6 +2210,12 @@ jQuery(function ($) {
         var fd = new FormData();
         fd.append('pipeline', pipeline);
         fd.append('imagen', archivo[0], archivo[0].name);
+        var nonce = String(NONCES.ia_trabajo || $btn.data('jobNonce') || '');
+        if (!nonce) {
+            $estado.addClass('ec-error').text('No se encontro el nonce de la sesion. Recarga la pagina y reintenta.');
+            $btn.prop('disabled', false);
+            return;
+        }
         $estado.text('Enviando la imagen a la PC para ponerla en cola...');
         trabajoCadena = ejecutarTrabajoIA(fd, {
             onAccepted: function () {
@@ -2249,7 +2261,7 @@ jQuery(function ($) {
                 $progreso.prop('hidden', true).removeAttr('value');
                 trabajoCadena = null;
             }
-        });
+        }, nonce);
     });
     $(document).on('click', '.ec-redimensionar-pc-cancelar', function () {
         if (trabajoCadena) { trabajoCadena.cancelar(); }
@@ -2429,6 +2441,12 @@ jQuery(function ($) {
                 tareas: [{tipo: 'rellenar_huecos', motor: motor}]
             }));
             fd.append('imagen', inpaintingBlob, 'lienzo.webp');
+            var nonce = String(NONCES.ia_trabajo || $btn.data('jobNonce') || '');
+            if (!nonce) {
+                inpaintingEstado('No se encontro el nonce de la sesion. Recarga la pagina y reintenta.', true);
+                $btn.prop('disabled', false);
+                return;
+            }
             inpaintingEstado('Enviando el lienzo WebP a la PC para ponerlo en cola...');
             $inpainting.find('#ec-inpainting-imagen, #ec-inpainting-ancho, #ec-inpainting-alto, #ec-inpainting-motor, .ec-inpainting-abrir')
                 .prop('disabled', true);
@@ -2478,7 +2496,7 @@ jQuery(function ($) {
                         $inpainting.find('.ec-inpainting-imagen-resultado')
                             .attr('src', inpaintingResultadoUrl).removeAttr('hidden');
                         inpaintingEstado(datos.detalle || 'Relleno recibido desde la PC.', false, true);
-                    });
+                    }, nonce);
                 },
                 onError: function (mensaje) {
                     if (turno === inpaintingTurno) { inpaintingEstado(mensaje, true); }
