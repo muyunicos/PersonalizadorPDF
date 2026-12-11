@@ -111,6 +111,10 @@
                 gidRanura = String(defCampo.grupo_gid).toUpperCase();
                 if (!/^[0-9A-F]{6}$/.test(gidRanura)) { gidRanura = ''; }
             }
+            // Relleno IA (inpainting): opt-in del campo (defCampo) o de la ranura.
+            var rellenoIa = !!(r.rellenoIa || (defCampo && defCampo.relleno_ia));
+            var iaMotor = String(r.iaMotor || (defCampo && defCampo.ia_motor) || 'mat').toLowerCase();
+            if (iaMotor !== 'lama' && iaMotor !== 'mat') { iaMotor = 'mat'; }
             return {
                 etiqueta: r.etiqueta || '',
                 w: w, h: h, forma: forma,
@@ -124,6 +128,8 @@
                 oy: oy,
                 fondo: fondo,
                 transp: transp,
+                rellenoIa: rellenoIa,
+                iaMotor: iaMotor,
                 aviso: aviso
             };
         },

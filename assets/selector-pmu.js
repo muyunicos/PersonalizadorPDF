@@ -611,6 +611,10 @@
             // rechaza en `receta_validar`).
             gid: String(config.gid || '').toUpperCase(),
             phsize: Math.max(0, Math.min(2, parseInt(config.phsize, 10) || 0)),
+            // Relleno IA (inpainting MAT): opt-in + motor + puente al tunel PC.
+            rellenoIa: !!config.rellenoIa,
+            iaMotor: (String(config.iaMotor || 'mat').toLowerCase() === 'lama') ? 'lama' : 'mat',
+            ia: (config.ia && typeof config.ia === 'object') ? config.ia : null,
             // Spec 043 (US5/T023): acciones sobre una imagen existente (editor).
             eliminar: typeof config.eliminar === 'function' ? config.eliminar : null,
             // Spec 046 (U5): "Ver en grande" se retiro del editor.
@@ -675,6 +679,9 @@
         this._onResize = null;
         this._subiendo = false;
         this._contextoReemplazo = '';
+        // Relleno IA (inpainting): disponibilidad (null=desconocida) y guardia.
+        this._iaDisponible = null;
+        this._iaOcupado = false;
         // Fix 4.15.2: referencia al ojito (para que el arrastre lo ignore).
         this.ojo = null;
     }
@@ -791,6 +798,7 @@
             '<input type="color" class="spmu-fondo-color" value="#ffffff" aria-label="Color de fondo">' +
             '<button type="button" class="button spmu-fondo-transp" aria-pressed="false" title="Fondo transparente" aria-label="Fondo transparente"><span class="spmu-ico-damero" aria-hidden="true"></span></button>' +
             '<button type="button" class="button spmu-fondo-auto" hidden title="Volver al fondo automatico (segun los bordes de la foto)">auto</button>' +
+            '<button type="button" class="button spmu-fondo-ia" hidden title="Rellenar los huecos transparentes con IA (MAT)">Relleno IA</button>' +
             '</span>' +
             '<button type="button" class="button spmu-rotar" hidden>Girar</button>' +
             '</div>' +
@@ -937,6 +945,8 @@
             '.spmu-ico-damero{display:block;width:16px;height:16px;border-radius:2px;border:1px solid #8c8f94;background:repeating-conic-gradient(#fff 0 25%,#bbb 0 50%) 0 0/8px 8px}' +
             '.spmu-fondo-auto{min-height:30px;padding:0 8px;font-size:12px;border-radius:4px}' +
             '.spmu-fondo-auto[hidden]{display:none}' +
+            '.spmu-fondo-ia{min-height:30px;padding:0 8px;font-size:12px;border-radius:4px}' +
+            '.spmu-fondo-ia[hidden]{display:none}' +
             '.spmu-fondo-transp.is-active{background:#2271b1;border-color:#2271b1}' +
             '.spmu-acciones{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:10px 0 0;flex-wrap:wrap}' +
             '.spmu-acciones-izq,.spmu-acciones-der{display:flex;align-items:center;gap:8px;flex-wrap:wrap}' +
@@ -1013,6 +1023,16 @@
             self._dibujar();
         });
         $('.spmu-rotar').addEventListener('click', function () { self._rotar(); });
+        // Relleno IA (inpainting MAT): rellena los huecos transparentes del lienzo.
+        var btnIa = $('.spmu-fondo-ia');
+        if (btnIa) {
+            btnIa.addEventListener('click', function () { self._rellenarIA(); });
+        }
+        // Consulta la disponibilidad del Servicio IA (una vez por apertura). El boton
+        // solo se muestra si el campo lo habilita y el servicio responde.
+        if (self.config.rellenoIa && self.config.ia) {
+            self._consultarDisponibilidadIA();
+        }
         $('.spmu-ok').addEventListener('click', function () { self._aceptar(); });
         // Spec 030 (T013): "Elegir ya subida" abre la tira de la biblioteca; la foto
         // elegida entra al modal por el MISMO camino que un arrastre, asi no se
@@ -1107,6 +1127,8 @@
         this._desdeBiblioteca = false;
         this._cambios = false;
         this.supera5 = false;
+        this._iaDisponible = null;
+        this._iaOcupado = false;
     };
 
     SelectorPMU.prototype._cargar = function (archivo) {
@@ -1492,6 +1514,225 @@
         }
         // Spec 024 (D5): "auto" solo esta disponible si el fondo NO lo es.
         if (btnAuto) { btnAuto.hidden = this.fondoEsAuto; }
+        // Relleno IA: visible solo si el campo lo habilita, el puente existe, el
+        // servicio esta disponible y el fondo automatico es transparente (hay huecos
+        // que rellenar; la comprobacion exacta de huecos se hace al pulsar).
+        var btnIa = this.raiz.querySelector('.spmu-fondo-ia');
+        if (btnIa) {
+            var habilitado = this.config.rellenoIa && this.config.ia
+                && this._iaDisponible === true
+                && this.fondoEsAuto && this.fondoAuto === 'transparent'
+                && this.config.transp !== 'no';
+            btnIa.hidden = !habilitado;
+        }
+    };
+
+    /**
+     * Relleno IA (inpainting): consulta `pmu_ia_estado` y cachea el veredicto.
+     * Un fallo de red deja `_iaDisponible` en false (el boton no se muestra).
+     */
+    SelectorPMU.prototype._consultarDisponibilidadIA = function () {
+        var self = this;
+        this._iaDisponible = null;
+        var ia = this.config.ia || {};
+        var url = String(ia.ajaxUrl || '');
+        var nonce = String(ia.nonce || '');
+        if (!url || !nonce || typeof fetch !== 'function') { this._iaDisponible = false; return; }
+        var fd = new FormData();
+        fd.append('action', 'pmu_ia_estado');
+        fd.append('_wpnonce', nonce);
+        fetch(url, { method: 'POST', body: fd, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (json) {
+                self._iaDisponible = !!(json && json.success && json.data && json.data.disponible);
+                self._actualizarControlesFondo();
+            })
+            .catch(function () { self._iaDisponible = false; self._actualizarControlesFondo(); });
+    };
+
+    /** Lienzo del tamaño de salida con los huecos TRANSPARENTES (sin fondo solido). */
+    SelectorPMU.prototype._lienzoTransparente = function () {
+        var w = Math.max(1, parseInt(this.config.finalW, 10) || 1);
+        var h = Math.max(1, parseInt(this.config.finalH, 10) || 1);
+        if (!global.document) { return null; }
+        var cv = global.document.createElement('canvas');
+        cv.width = w;
+        cv.height = h;
+        var ctx = cv.getContext('2d');
+        if (!ctx) { return null; }
+        // Dibuja la composicion SIN fondo (los huecos quedan transparentes): el
+        // fondo transparente del canvas se respeta al no pintar ningun color.
+        var fondoPrevio = this.colorFondo;
+        this.colorFondo = 'transparent';
+        this._pintarImagenEnContexto(ctx, false);
+        this.colorFondo = fondoPrevio;
+        return cv;
+    };
+
+    /** true si el blob tiene algun pixel con alfa < 255 (hay huecos). */
+    SelectorPMU.prototype._blobTieneHuecos = function (blob) {
+        return new Promise(function (resolve) {
+            if (!blob || typeof URL === 'undefined' || typeof Image === 'undefined') { resolve(false); return; }
+            var url = URL.createObjectURL(blob);
+            var img = new Image();
+            img.onload = function () {
+                try {
+                    var cv = global.document.createElement('canvas');
+                    cv.width = img.naturalWidth || 1;
+                    cv.height = img.naturalHeight || 1;
+                    var ctx = cv.getContext('2d');
+                    if (!ctx) { URL.revokeObjectURL(url); resolve(false); return; }
+                    ctx.drawImage(img, 0, 0);
+                    var d = ctx.getImageData(0, 0, cv.width, cv.height).data;
+                    var huecos = false;
+                    for (var i = 3; i < d.length; i += 4) { if (d[i] < 255) { huecos = true; break; } }
+                    URL.revokeObjectURL(url);
+                    resolve(huecos);
+                } catch (e) { URL.revokeObjectURL(url); resolve(false); }
+            };
+            img.onerror = function () { URL.revokeObjectURL(url); resolve(false); };
+            img.src = url;
+        });
+    };
+
+    /** true si el blob es OPACO (todos los pixeles con alfa 255). */
+    SelectorPMU.prototype._blobEsOpaco = function (blob) {
+        return new Promise(function (resolve) {
+            if (!blob || typeof URL === 'undefined' || typeof Image === 'undefined') { resolve(false); return; }
+            var url = URL.createObjectURL(blob);
+            var img = new Image();
+            img.onload = function () {
+                try {
+                    var cv = global.document.createElement('canvas');
+                    cv.width = img.naturalWidth || 1;
+                    cv.height = img.naturalHeight || 1;
+                    var ctx = cv.getContext('2d');
+                    if (!ctx) { URL.revokeObjectURL(url); resolve(false); return; }
+                    ctx.drawImage(img, 0, 0);
+                    var d = ctx.getImageData(0, 0, cv.width, cv.height).data;
+                    var opaco = true;
+                    for (var i = 3; i < d.length; i += 4) { if (d[i] !== 255) { opaco = false; break; } }
+                    URL.revokeObjectURL(url);
+                    resolve(opaco);
+                } catch (e) { URL.revokeObjectURL(url); resolve(false); }
+            };
+            img.onerror = function () { URL.revokeObjectURL(url); resolve(false); };
+            img.src = url;
+        });
+    };
+
+    /**
+     * Relleno IA (inpainting MAT): envia el lienzo transparente a la PC (tunel),
+     * espera el WebP opaco y lo carga como imagen actual (el Guardar lo sube con
+     * receta identidad). Nunca cierra el modal ni bloquea: ante fallo avisa.
+     */
+    SelectorPMU.prototype._rellenarIA = function () {
+        var self = this;
+        if (!this.imagen || this._subiendo || this._iaOcupado) { return; }
+        var ia = this.config.ia || {};
+        var url = String(ia.ajaxUrl || '');
+        var nonce = String(ia.nonce || '');
+        if (!url || !nonce || typeof fetch !== 'function') {
+            this._estado('error');
+            this._iaStatus('El relleno IA no esta disponible en este navegador.');
+            return;
+        }
+        var lienzo = this._lienzoTransparente();
+        if (!lienzo || !lienzo.toBlob || typeof lienzoAWebP !== 'function') {
+            this._iaStatus('No se pudo preparar el lienzo para el relleno IA.');
+            return;
+        }
+        this._iaOcupado = true;
+        this._iaStatus('Preparando el lienzo...');
+        lienzoAWebP(lienzo, 0.92, function (blob) {
+            if (!blob) { self._iaOcupado = false; self._iaStatus('No se pudo generar el lienzo WebP.'); return; }
+            self._blobTieneHuecos(blob).then(function (huecos) {
+                if (!huecos) { self._iaOcupado = false; self._iaStatus('No hay zonas transparentes para rellenar.'); return; }
+                self._enviarIAPc(blob, url, nonce);
+            });
+        });
+    };
+
+    /** Envia el lienzo al tunel PC (inicio -> poll -> resultado) y carga la salida. */
+    SelectorPMU.prototype._enviarIAPc = function (blob, url, nonce) {
+        var self = this;
+        var pipeline = JSON.stringify({ modo: 'manual', tareas: [{ tipo: 'rellenar_huecos', motor: this.config.iaMotor || 'mat' }] });
+        var fd = new FormData();
+        fd.append('action', 'pmu_ia_inicio');
+        fd.append('_wpnonce', nonce);
+        fd.append('pipeline', pipeline);
+        fd.append('imagen', blob, 'lienzo.webp');
+        this._iaStatus('Enviando el lienzo a la PC...');
+        fetch(url, { method: 'POST', body: fd, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (json) {
+                if (!json || !json.success) { throw new Error((json && json.data) || 'La PC no acepto el trabajo.'); }
+                var jobId = String((json.data || {}).job_id || '');
+                if (!/^[a-f0-9]{32}$/.test(jobId)) { throw new Error('La PC no devolvio un trabajo valido.'); }
+                self._consultarIAPc(jobId, url, nonce, 0);
+            })
+            .catch(function (e) { self._iaOcupado = false; self._iaStatus((e && e.message) || 'No se pudo iniciar el relleno IA.'); });
+    };
+
+    SelectorPMU.prototype._consultarIAPc = function (jobId, url, nonce, intento) {
+        var self = this;
+        if (!this.raiz) { this._iaOcupado = false; return; }
+        if (intento > 120) { this._iaOcupado = false; this._iaStatus('El relleno IA tardo demasiado. Reintenta.'); return; }
+        var fd = new FormData();
+        fd.append('action', 'pmu_ia_trabajo_estado');
+        fd.append('_wpnonce', nonce);
+        fd.append('job_id', jobId);
+        fetch(url, { method: 'POST', body: fd, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (json) {
+                if (!json || !json.success) { throw new Error((json && json.data) || 'No se pudo consultar el trabajo.'); }
+                var d = json.data || {};
+                if (d.estado === 'completed') { self._recibirIAPc(jobId, url, nonce); return; }
+                if (d.estado === 'failed' || d.estado === 'cancelled') {
+                    self._iaOcupado = false;
+                    self._iaStatus(d.error || 'El relleno IA fallo en la PC.');
+                    return;
+                }
+                var pct = (d.porcentaje !== null && d.porcentaje !== undefined) ? (' (' + d.porcentaje + '%)') : '';
+                self._iaStatus('La PC esta rellenando los huecos' + pct + '...');
+                window.setTimeout(function () { self._consultarIAPc(jobId, url, nonce, intento + 1); }, 2500);
+            })
+            .catch(function (e) { self._iaOcupado = false; self._iaStatus((e && e.message) || 'No se pudo consultar el trabajo.'); });
+    };
+
+    SelectorPMU.prototype._recibirIAPc = function (jobId, url, nonce) {
+        var self = this;
+        var fd = new FormData();
+        fd.append('action', 'pmu_ia_trabajo_resultado');
+        fd.append('_wpnonce', nonce);
+        fd.append('job_id', jobId);
+        this._iaStatus('Recibiendo el resultado de la PC...');
+        fetch(url, { method: 'POST', body: fd, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (json) {
+                if (!json || !json.success) { throw new Error((json && json.data) || 'No se pudo recuperar el resultado.'); }
+                var b64 = String((json.data || {}).imagen_base64 || '');
+                if (!b64) { throw new Error('La PC no devolvio una imagen valida.'); }
+                var bin = atob(b64);
+                var bytes = new Uint8Array(bin.length);
+                for (var i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+                var blobOut = new Blob([bytes], { type: 'image/webp' });
+                self._blobEsOpaco(blobOut).then(function (opaco) {
+                    if (!opaco) { self._iaOcupado = false; self._iaStatus('La PC devolvio una imagen que aun tiene transparencia.'); return; }
+                    var archivo = new File([blobOut], 'relleno-ia.webp', { type: 'image/webp' });
+                    self._iaOcupado = false;
+                    self._cargar(archivo);
+                    self._iaStatus('Relleno IA listo. Revisa y pulsa Guardar.');
+                });
+            })
+            .catch(function (e) { self._iaOcupado = false; self._iaStatus((e && e.message) || 'No se pudo recuperar el resultado.'); });
+    };
+
+    /** Mensaje de estado del relleno IA (no confundir con el estado de subida). */
+    SelectorPMU.prototype._iaStatus = function (texto) {
+        if (!this.raiz) { return; }
+        var st = this.raiz.querySelector('.spmu-status');
+        if (st) { st.textContent = texto || ''; }
     };
 
     /**

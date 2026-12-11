@@ -88,6 +88,10 @@
             var phsize = Math.max(0, Math.min(2, parseInt(r.phsize, 10) || 0));
             var gid = (typeof r.gid === 'string' && /^[0-9A-Fa-f]{6}$/.test(r.gid))
                 ? r.gid.toUpperCase() : '';
+            // Relleno IA (inpainting): opt-in de la ranura (o del campo via defCampo).
+            var rellenoIa = !!(r.rellenoIa || r.relleno_ia);
+            var iaMotor = String(r.iaMotor || r.ia_motor || 'mat').toLowerCase();
+            if (iaMotor !== 'lama' && iaMotor !== 'mat') { iaMotor = 'mat'; }
             out.push({
                 etiqueta: r.etiqueta || '',
                 w: w, h: h,
@@ -101,6 +105,8 @@
                 oy: oy,
                 fondo: fondo,
                 transp: transp,
+                rellenoIa: rellenoIa,
+                iaMotor: iaMotor,
                 aviso: r.aviso || ''
             });
         });
@@ -456,6 +462,10 @@
                 // Spec 035 (D1): la receta v2 necesita el lienzo declarado y el grupo.
                 phsize: r.phsize,
                 gid: r.gid,
+                // Relleno IA (inpainting MAT): opt-in de la ranura + puente PC.
+                rellenoIa: r.rellenoIa,
+                iaMotor: r.iaMotor,
+                ia: (global.PMU_FICHA && global.PMU_FICHA.ia) ? global.PMU_FICHA.ia : null,
                 // Spec 024 (D2): el badge tecnico solo se ve en la consola.
                 tecnico: this.config.tecnico,
                 envoltura: this.config.envoltura || null,

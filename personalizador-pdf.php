@@ -104,6 +104,19 @@ class Personalizador_PDF_Plugin
         add_action('personalizador_pdf_ia_trabajo_expirar', [$this, 'expirar_contexto_trabajo_ia_pc'], 10, 2);
         add_action('admin_post_personalizador_pdf_guardar_predeterminados_pc', [$this, 'handle_guardar_predeterminados_pc']);
         add_action('admin_post_personalizador_pdf_ia_config', [$this, 'handle_ia_config_guardar']);
+        // Relleno IA del comprador (ficha): mismo tunel PC que el admin, pero con
+        // nonce de comprador (`pmu_ia`) en vez de `manage_options`. La disponibilidad
+        // se consulta aparte (`pmu_ia_estado`) para mostrar/ocultar el boton.
+        add_action('wp_ajax_pmu_ia_estado', [$this, 'handle_ia_estado_comprador']);
+        add_action('wp_ajax_nopriv_pmu_ia_estado', [$this, 'handle_ia_estado_comprador']);
+        add_action('wp_ajax_pmu_ia_inicio', [$this, 'handle_ia_trabajo_inicio']);
+        add_action('wp_ajax_nopriv_pmu_ia_inicio', [$this, 'handle_ia_trabajo_inicio']);
+        add_action('wp_ajax_pmu_ia_trabajo_estado', [$this, 'handle_ia_trabajo_estado']);
+        add_action('wp_ajax_nopriv_pmu_ia_trabajo_estado', [$this, 'handle_ia_trabajo_estado']);
+        add_action('wp_ajax_pmu_ia_trabajo_cancelar', [$this, 'handle_ia_trabajo_cancelar']);
+        add_action('wp_ajax_nopriv_pmu_ia_trabajo_cancelar', [$this, 'handle_ia_trabajo_cancelar']);
+        add_action('wp_ajax_pmu_ia_trabajo_resultado', [$this, 'handle_ia_trabajo_resultado']);
+        add_action('wp_ajax_nopriv_pmu_ia_trabajo_resultado', [$this, 'handle_ia_trabajo_resultado']);
 
         // Spec 004 (T012): panel del comprador en la ficha del producto.
         // El shortcode expone el mismo panel fuera de Woo (manuales/test).
@@ -671,6 +684,9 @@ class Personalizador_PDF_Plugin
                 'grupo_gid' => isset($c['envoltura_gid']) ? (string)$c['envoltura_gid'] : null,
                 'grupo_w' => isset($c['grupo_w']) ? (int)$c['grupo_w'] : null,
                 'grupo_h' => isset($c['grupo_h']) ? (int)$c['grupo_h'] : null,
+                // Relleno IA (inpainting): opt-in del campo + motor por defecto.
+                'relleno_ia' => !empty($d['relleno_ia']),
+                'ia_motor' => isset($d['ia_motor']) ? (string)$d['ia_motor'] : 'mat',
             ];
         }
         return $out;
@@ -810,6 +826,13 @@ class Personalizador_PDF_Plugin
                 }
                 return PMU_Sesion::servidor_lee_webp();
             }),
+            // Relleno IA (inpainting MAT) del comprador: puente al tunel PC con
+            // nonce de comprador. El boton solo se muestra si el campo lo habilita
+            // (relleno_ia) y `pmu_ia_estado` confirma disponibilidad.
+            'ia' => [
+                'ajaxUrl' => admin_url('admin-ajax.php'),
+                'nonce' => wp_create_nonce('pmu_ia'),
+            ],
         ]);
         $html = '<div class="pmu-panel" data-pmu-panel data-pdf="' . esc_attr($slugs[0]) . '">';
         $html .= '<p class="pmu-panel-titulo"><strong>Personaliza tu diseno</strong></p>';
@@ -4570,7 +4593,7 @@ class Personalizador_PDF_Plugin
 
     public function handle_ia_trabajo_inicio()
     {
-        $this->seguridad('personalizador_pdf_ia_trabajo');
+        $this->seguridad_ia('personalizador_pdf_ia_trabajo');
         $entrada = $this->preparar_entrada_ia_pc();
         $config = $entrada['config'];
         $headers = [
@@ -4649,7 +4672,7 @@ class Personalizador_PDF_Plugin
 
     public function handle_ia_trabajo_estado()
     {
-        $this->seguridad('personalizador_pdf_ia_trabajo');
+        $this->seguridad_ia('personalizador_pdf_ia_trabajo');
         $jobId = strtolower(sanitize_text_field((string)wp_unslash($_POST['job_id'] ?? '')));
         if (!preg_match('/\A[a-f0-9]{32}\z/', $jobId)) {
             $this->responder(false, [], 'El identificador del trabajo no es valido.');
@@ -4664,7 +4687,7 @@ class Personalizador_PDF_Plugin
 
     public function handle_ia_trabajo_cancelar()
     {
-        $this->seguridad('personalizador_pdf_ia_trabajo');
+        $this->seguridad_ia('personalizador_pdf_ia_trabajo');
         $jobId = strtolower(sanitize_text_field((string)wp_unslash($_POST['job_id'] ?? '')));
         if (!preg_match('/\A[a-f0-9]{32}\z/', $jobId)) {
             $this->responder(false, [], 'El identificador del trabajo no es valido.');
@@ -4692,7 +4715,7 @@ class Personalizador_PDF_Plugin
 
     public function handle_ia_trabajo_resultado()
     {
-        $this->seguridad('personalizador_pdf_ia_trabajo');
+        $this->seguridad_ia('personalizador_pdf_ia_trabajo');
         $jobId = strtolower(sanitize_text_field((string)wp_unslash($_POST['job_id'] ?? '')));
         if (!preg_match('/\A[a-f0-9]{32}\z/', $jobId)) {
             $this->responder(false, [], 'El identificador del trabajo no es valido.');
@@ -5599,6 +5622,9 @@ class Personalizador_PDF_Plugin
                 'nombre' => $corta($leer('nombre'), 200),
                 'descripcion' => $corta($leer('descripcion'), 500),
                 'titulo_cliente' => $corta($leer('titulo_cliente'), 200),
+                // Relleno IA (inpainting): opt-in del campo + motor por defecto.
+                'relleno_ia' => $leer('relleno_ia') !== '',
+                'ia_motor' => $leer('ia_motor'),
             ],
             // `html` es el nombre nuevo; `contenido` sigue aceptandose (UI v1).
             'htm' => $leer('html') !== '' ? $leer('html') : $leer('contenido'),
@@ -6084,6 +6110,20 @@ JS;
                                 <tr><th><label>Descripcion</label></th>
                                     <td><input name="descripcion" class="regular-text" value="<?php echo esc_attr($d['descripcion']); ?>">
                                         <p class="description">Nota interna; no la ve el comprador.</p></td></tr>
+                                <tr><th><label>Relleno IA</label></th>
+                                    <td><label><input type="checkbox" name="relleno_ia" value="1" <?php checked(!empty($d['relleno_ia'])); ?>> Habilitar el boton "Relleno IA" en la ficha</label>
+                                        <p class="description">Solo campos de imagen. El comprador puede rellenar los huecos transparentes con IA (MAT) cuando el fondo es automatico. Requiere el Servicio IA de la PC disponible.</p>
+                                        <p><label>Motor por defecto
+                                            <select name="ia_motor">
+                                                <?php
+                                                $motores = ['mat' => 'MAT (calidad para huecos grandes)', 'lama' => 'LaMa (rapido)'];
+                                                $motorActual = isset($d['ia_motor']) ? (string)$d['ia_motor'] : 'mat';
+                                                foreach ($motores as $mv => $mt) :
+                                                    ?>
+                                                    <option value="<?php echo esc_attr($mv); ?>" <?php selected($motorActual, $mv); ?>><?php echo esc_html($mt); ?></option>
+                                                <?php endforeach; ?>
+                                            </select></label>
+                                        </p></td></tr>
                                 <tr><th><label>HTML</label></th>
                                     <td><textarea name="html" rows="6" class="large-text code"><?php echo esc_textarea($c['htm']); ?></textarea>
                                         <p class="description">Lo que ve el comprador. <code>data-rol="valor"</code> marca el control que publica el valor.</p></td></tr>
@@ -7109,6 +7149,59 @@ JS;
             return;
         }
         $this->fallar_seguridad();
+    }
+
+    /**
+     * Seguridad del tunel IA: acepta al ADMIN (nonce de admin + manage_options) o
+     * al COMPRADOR (nonce `pmu_ia` de la ficha). No se expone nada sin nonce valido.
+     *
+     * @return never wp_send_json_error() termina la peticion.
+     */
+    private function seguridad_ia($accion)
+    {
+        $nonce = (string)($_REQUEST['_wpnonce'] ?? '');
+        if (current_user_can('manage_options') && wp_verify_nonce($nonce, $accion)) {
+            return;
+        }
+        if (wp_verify_nonce($nonce, 'pmu_ia')) {
+            return;
+        }
+        $this->fallar_seguridad();
+    }
+
+    /**
+     * Disponibilidad del Servicio IA de la PC para el comprador (mostrar/ocultar
+     * el boton "Relleno IA"). No bloquea la compra: solo informa.
+     */
+    public function handle_ia_estado_comprador()
+    {
+        $nonce = (string)($_REQUEST['_wpnonce'] ?? '');
+        if (!wp_verify_nonce($nonce, 'pmu_ia')) {
+            wp_send_json_error('motor:nonce:invalido');
+        }
+        $config = $this->ia_config();
+        if ($config['token'] === '') {
+            wp_send_json_success(['disponible' => false]);
+        }
+        $clave = 'pmu_ia_health_' . md5($config['url']);
+        $cache = get_transient($clave);
+        if (is_array($cache) && array_key_exists('disponible', $cache)) {
+            wp_send_json_success($cache);
+        }
+        $respuesta = wp_remote_get($config['url'] . '/health', [
+            'timeout' => 5,
+            'redirection' => 0,
+            'headers' => [
+                'Accept' => 'application/json',
+                'X-PMU-Token' => $config['token'],
+            ],
+            'limit_response_size' => 16384,
+        ]);
+        $ok = !is_wp_error($respuesta)
+            && (int)wp_remote_retrieve_response_code($respuesta) === 200;
+        $res = ['disponible' => $ok];
+        set_transient($clave, $res, 45);
+        wp_send_json_success($res);
     }
 
     /**

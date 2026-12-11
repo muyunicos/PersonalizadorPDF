@@ -394,6 +394,15 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
             }
         }
     }
+    if ($fase === 'relleno_ia' || $fase === 'relleno_ia_ok') {
+        $esperado = ($fase === 'relleno_ia_ok');
+        check('relleno IA: responde JSON success', is_array($json) && !empty($json['success']));
+        check('relleno IA: disponibilidad = ' . ($esperado ? 'true' : 'false'),
+            is_array($json) && (bool)($json['data']['disponible'] ?? null) === $esperado);
+        check('relleno IA: verifica el nonce pmu_ia',
+            (string)($GLOBALS['test_nonce_check']['action'] ?? '') === 'pmu_ia');
+        check('relleno IA: no expone el token', !isset($json['data']['token']));
+    }
     if ($fase === 'biblioteca') {
         check('spec 030: la receta es un hash de 12 hex', (string)($GLOBALS['bib_receta'] ?? '') !== '' && strlen((string)$GLOBALS['bib_receta']) === 12);
         check('spec 030: la misma composicion da la misma receta', !empty($GLOBALS['bib_receta_igual']));
@@ -2669,6 +2678,11 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
 
         case 'cargas_borrar':
             // Spec 039 (US1/D3): esqueleto; los checks llegan con F4.
+            break;
+
+        case 'relleno_ia':
+        case 'relleno_ia_ok':
+            // Disponibilidad del Servicio IA para el comprador (se ejecuta en el switch de abajo).
             break;
 
         default:
@@ -5198,6 +5212,23 @@ switch ($fase) {
     case 'ia_nonce_assets':
         $_GET['tab'] = 'test';
         $p->enqueue_assets('toplevel_page_personalizador-pdf');
+        break;
+
+    case 'relleno_ia':
+    case 'relleno_ia_ok':
+        $_POST = ['action' => 'pmu_ia_estado', '_wpnonce' => 'nonce'];
+        $_REQUEST = $_POST;
+        if ($fase === 'relleno_ia_ok') {
+            $GLOBALS['test_options']['personalizador_pdf_ia_config'] = [
+                'url' => 'https://ai.loc.ar',
+                'token' => 'test-pmu-ai-token-0123456789abcdef0123456789abcdef',
+            ];
+            $GLOBALS['test_remote_get_respuesta'] = [
+                'response' => ['code' => 200],
+                'body' => '{"ok":true}',
+            ];
+        }
+        $p->handle_ia_estado_comprador();
         break;
 
     case 'ia_trabajo_estado':

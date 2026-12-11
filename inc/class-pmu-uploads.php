@@ -1714,11 +1714,16 @@ class PMU_Uploads
             $v = trim(strip_tags((string)$v));
             return function_exists('mb_substr') ? mb_substr($v, 0, $n, 'UTF-8') : substr($v, 0, $n);
         };
+        $motores = ['lama', 'mat', 'moebius', 'fooocus', 'brushnet', 'powerpaint', 'flux'];
+        $motor = strtolower(trim((string)(isset($datos['ia_motor']) ? $datos['ia_motor'] : 'mat')));
         return [
             'nombre' => $corta(isset($datos['nombre']) ? $datos['nombre'] : '', 200),
             'descripcion' => $corta(isset($datos['descripcion']) ? $datos['descripcion'] : '', 500),
             'titulo_cliente' => $corta(isset($datos['titulo_cliente']) ? $datos['titulo_cliente'] : '', 200),
             'tipo' => $this->tipo_valida($tipo),
+            // Relleno IA (inpainting MAT): opt-in del campo + motor por defecto.
+            'relleno_ia' => !empty($datos['relleno_ia']),
+            'ia_motor' => in_array($motor, $motores, true) ? $motor : 'mat',
         ];
     }
 
