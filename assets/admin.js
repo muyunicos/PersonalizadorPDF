@@ -2187,7 +2187,7 @@ jQuery(function ($) {
                 inpaintingResultadoUrl = '';
             }
             var fd = new FormData();
-            var motor = $('#ec-inpainting-motor').val() === 'mat' ? 'mat' : 'lama';
+            var motor = String($('#ec-inpainting-motor').val() || 'lama');
             fd.append('pipeline', JSON.stringify({
                 modo: 'manual',
                 tareas: [{tipo: 'rellenar_huecos', motor: motor}]

@@ -974,6 +974,7 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
                 break;
             }
             if ($fase === 'pipeline_pc_inpainting') {
+                $motorPrueba = getenv('PMU_TEST_INPAINT_MOTOR') ?: 'mat';
                 $pipeline = json_decode((string)($remota['args']['headers']['X-PMU-Pipeline'] ?? ''), true);
                 $salida = base64_decode((string)($resultado['imagen_base64'] ?? ''), true);
                 $info = is_string($salida) ? getimagesizefromstring($salida) : false;
@@ -985,7 +986,7 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
                     && ($remota['args']['headers']['Accept'] ?? '') === 'image/webp'
                     && ($remota['args']['headers']['X-PMU-Token'] ?? '') === 'test-pmu-ai-token-0123456789abcdef0123456789abcdef'
                     && is_array($pipeline) && ($pipeline['tareas'][0]['tipo'] ?? '') === 'rellenar_huecos'
-                    && ($pipeline['tareas'][0]['motor'] ?? '') === 'mat'
+                    && ($pipeline['tareas'][0]['motor'] ?? '') === $motorPrueba
                     && count($pipeline['tareas']) === 1);
                 $entradaRemota = (string)($remota['args']['body'] ?? '');
                 $infoEntrada = $entradaRemota !== '' ? getimagesizefromstring($entradaRemota) : false;
@@ -5010,12 +5011,13 @@ switch ($fase) {
                     'error' => UPLOAD_ERR_OK, 'size' => filesize($temporal),
                 ],
             ];
+            $motorPrueba = getenv('PMU_TEST_INPAINT_MOTOR') ?: 'mat';
             $_POST = [
                 'action' => 'personalizador_pdf_redimensionar_pc',
                 '_wpnonce' => 'nonce',
                 'pipeline' => json_encode([
                     'modo' => 'manual',
-                    'tareas' => [['tipo' => 'rellenar_huecos', 'motor' => 'mat']],
+                    'tareas' => [['tipo' => 'rellenar_huecos', 'motor' => $motorPrueba]],
                 ]),
             ];
             $_REQUEST = $_POST;
@@ -5028,7 +5030,7 @@ switch ($fase) {
                 'body' => $bytesSalida,
                 'headers' => $fase === 'pipeline_pc_inpainting' ? [
                     'x-pmu-resultado' => json_encode([
-                        'tareas' => [['tipo' => 'rellenar_huecos', 'motor' => 'mat', 'modelo' => 'MAT', 'estado' => 'aplicada']],
+                        'tareas' => [['tipo' => 'rellenar_huecos', 'motor' => $motorPrueba, 'modelo' => strtoupper($motorPrueba), 'estado' => 'aplicada']],
                         'duracion_ms' => 1234,
                     ]),
                 ] : [],

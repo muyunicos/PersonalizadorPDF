@@ -1,0 +1,20 @@
+{
+    "path_checkpoints": [
+        "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\checkpoints"
+    ],
+    "path_loras": [
+        "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\loras"
+    ],
+    "path_embeddings": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\embeddings",
+    "path_vae_approx": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\vae_approx",
+    "path_vae": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\vae",
+    "path_upscale_models": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\upscale_models",
+    "path_inpaint": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\inpaint",
+    "path_controlnet": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\controlnet",
+    "path_clip_vision": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\clip_vision",
+    "path_fooocus_expansion": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\prompt_expansion\\fooocus_expansion",
+    "path_wildcards": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\wildcards",
+    "path_safety_checker": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\safety_checker",
+    "path_sam": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\models\\sam",
+    "path_outputs": "C:\\Users\\Jonatan\\Documents\\PersonalizadorPDF-IA-Prueba\\motors\\fooocus\\outputs"
+}

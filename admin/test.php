@@ -266,6 +266,11 @@ $token_ia_configurado = trim((string)($config_ia['token'] ?? '')) !== '';
         <select id="ec-inpainting-motor">
             <option value="lama" selected>LaMa (rapido)</option>
             <option value="mat">MAT (calidad para huecos grandes)</option>
+            <option value="moebius">Moebius 0.22B (ECCV 2026)</option>
+            <option value="fooocus">Fooocus Inpaint Patch (SDXL)</option>
+            <option value="brushnet">BrushNet (SD 1.5)</option>
+            <option value="powerpaint">PowerPaint v2 (SD 1.5)</option>
+            <option value="flux">FLUX.1-Fill GGUF (Q3_K_S local)</option>
         </select>
     </p>
     <p>

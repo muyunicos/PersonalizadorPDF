@@ -4150,8 +4150,10 @@ class Personalizador_PDF_Plugin
                 $motor = isset($tarea['motor'])
                     ? sanitize_key((string)$tarea['motor'])
                     : 'lama';
-                if (!in_array($motor, ['lama', 'mat'], true)) {
-                    $this->responder(false, [], 'El motor de inpainting debe ser lama o mat.');
+                if (!in_array($motor, [
+                    'lama', 'mat', 'moebius', 'fooocus', 'brushnet', 'powerpaint', 'flux',
+                ], true)) {
+                    $this->responder(false, [], 'El motor de inpainting no es valido.');
                 }
                 $fila['motor'] = $motor;
             }
