@@ -39,9 +39,10 @@ Se prefiere cancelacion cooperativa a terminar procesos de forma forzada: alguno
 
 ### Estimaciones y privacidad
 
-- El servicio registra duraciones agregadas por operacion, modelo y rango de pixeles; usa la mediana de muestras recientes para mostrar espera/ETA aproximados.
+- El servicio registra una muestra por trabajo exitoso: operacion, motor/modelo, dimensiones de entrada y salida, transparencia alfa ponderada y duracion total. Para un perfil exacto usa la mediana; si no existe, selecciona la muestra mas cercana del mismo motor/modelo, priorizando dimensiones y usando alfa como desempate.
+- El historial anterior por operacion/modelo/rango de pixeles se conserva como respaldo aproximado mientras ese motor/modelo no tenga muestras nuevas.
 - Sin muestras comparables solo se muestran fase y tiempo transcurrido. El progreso estimado se limita por debajo de 100%; la interfaz solo completa al recibir y validar el WebP.
-- El archivo de historial no guarda imagenes, tokens ni parametros de usuario. Los trabajos y resultados en memoria expiran tras un periodo acotado y no se persisten.
+- El historial no guarda bytes de imagenes ni tokens; solo conserva los metadatos de estimacion descritos arriba. Los trabajos y resultados en memoria expiran tras un periodo acotado y no se persisten.
 
 Se elige historial local en el servicio frente a guardarlo en WordPress para que las estimaciones sigan disponibles aunque el proxy reinicie, sin transferir ni almacenar imagenes.
 
@@ -49,7 +50,7 @@ Se elige historial local en el servicio frente a guardarlo en WordPress para que
 
 - [Un motor no expone puntos internos de cancelacion] -> La solicitud queda como cancelando y el resultado se descarta al retornar; la cola continua despues de liberar la GPU.
 - [El servicio se reinicia durante una inferencia] -> Los trabajos en memoria desaparecen; WordPress informa identificador no disponible y el usuario puede iniciar otro trabajo.
-- [La estimacion no representa un modelo/tamano nuevo] -> Se omite ETA hasta reunir historial comparable y se etiqueta todo valor estimado como aproximado.
+- [Un motor nuevo no tiene historial compatible] -> Se omite ETA hasta reunir una muestra para ese motor; para dimensiones nuevas se estima con la muestra mas cercana del mismo motor y se etiqueta como aproximado.
 - [Varias imagenes grandes esperan en memoria] -> Se conserva el limite actual de entrada por trabajo y se limita la cola a cinco; no se escriben archivos de imagen en el historial.
 - [La pestaña se cierra sin ejecutar `pagehide`] -> La expiracion del heartbeat cancela el trabajo abandonado.
 

@@ -101,6 +101,7 @@ class Personalizador_PDF_Plugin
         add_action('admin_post_personalizador_pdf_ia_trabajo_estado', [$this, 'handle_ia_trabajo_estado']);
         add_action('admin_post_personalizador_pdf_ia_trabajo_cancelar', [$this, 'handle_ia_trabajo_cancelar']);
         add_action('admin_post_personalizador_pdf_ia_trabajo_resultado', [$this, 'handle_ia_trabajo_resultado']);
+        add_action('personalizador_pdf_ia_trabajo_expirar', [$this, 'expirar_contexto_trabajo_ia_pc'], 10, 2);
         add_action('admin_post_personalizador_pdf_guardar_predeterminados_pc', [$this, 'handle_guardar_predeterminados_pc']);
         add_action('admin_post_personalizador_pdf_ia_config', [$this, 'handle_ia_config_guardar']);
 
@@ -4361,7 +4362,14 @@ class Personalizador_PDF_Plugin
         }
         if (isset($resultado['duracion_ms']) && is_numeric($resultado['duracion_ms'])
             && (float)$resultado['duracion_ms'] >= 0) {
-            $partes[] = 'Tiempo IA: ' . number_format((float)$resultado['duracion_ms'] / 1000, 1, ',', '.') . ' s';
+            $segundos = (int)round((float)$resultado['duracion_ms'] / 1000);
+            $tiempo = sprintf(
+                '%02d:%02d:%02d',
+                intdiv($segundos, 3600),
+                intdiv($segundos % 3600, 60),
+                $segundos % 60
+            );
+            $partes[] = 'Tiempo IA: ' . $tiempo;
         }
         return 'Cadena completada' . ($partes ? ': ' . implode('; ', $partes) : '')
             . '. Salida: ' . $ancho . ' x ' . $alto . ' px.';
@@ -4528,9 +4536,10 @@ class Personalizador_PDF_Plugin
         ];
     }
 
-    private function clave_trabajo_ia_pc(string $jobId): string
+    private function clave_trabajo_ia_pc(string $jobId, ?int $userId = null): string
     {
-        return 'pmu_ia_trabajo_' . (int)get_current_user_id() . '_' . $jobId;
+        $userId = $userId ?? (int)get_current_user_id();
+        return 'pmu_ia_trabajo_' . $userId . '_' . $jobId;
     }
 
     private function contexto_trabajo_ia_pc(string $jobId): array
@@ -4543,6 +4552,20 @@ class Personalizador_PDF_Plugin
         }
         unset($contexto['_expira']);
         return $contexto;
+    }
+
+    public function expirar_contexto_trabajo_ia_pc($userId, $jobId)
+    {
+        $userId = (int)$userId;
+        $jobId = strtolower((string)$jobId);
+        if ($userId < 1 || !preg_match('/\A[a-f0-9]{32}\z/', $jobId)) {
+            return;
+        }
+        $clave = $this->clave_trabajo_ia_pc($jobId, $userId);
+        $contexto = get_option($clave, false);
+        if (!is_array($contexto) || (int)($contexto['_expira'] ?? 0) <= time()) {
+            delete_option($clave);
+        }
     }
 
     public function handle_ia_trabajo_inicio()
@@ -4613,6 +4636,11 @@ class Personalizador_PDF_Plugin
                     : ' La PC confirmo su cancelacion.');
             $this->responder(false, [], 'No se pudo guardar el contexto del trabajo.' . $detalle);
         }
+        wp_schedule_single_event(
+            (int)$contexto['_expira'],
+            'personalizador_pdf_ia_trabajo_expirar',
+            [(int)get_current_user_id(), $jobId]
+        );
         $this->responder(true, [
             'job_id' => $jobId,
             'estado' => 'queued',

@@ -112,6 +112,7 @@ function apply_filters($tag, $valor = null) {
 }
 function wp_enqueue_media() { return true; }
 function wp_localize_script(...$a) { $GLOBALS['test_localizados'][($a[0] ?? '') . '#' . ($a[1] ?? '')] = $a[2] ?? null; return true; }
+function wp_schedule_single_event($timestamp, $hook, $args = []) { $GLOBALS['test_cron'][] = ['timestamp' => $timestamp, 'hook' => $hook, 'args' => $args]; return true; }
 function wp_create_nonce($a) { return 'nonce'; }
 function wp_nonce_url($u, $a = '') { return $u . (strpos($u, '?') === false ? '?' : '&') . '_wpnonce=nonce'; }
 function wp_nonce_field($a = '') { return ''; }
@@ -1024,6 +1025,9 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
             check('trabajo IA: conserva contexto persistente para peticiones posteriores',
                 is_array($contexto) && (int)($contexto['_expira'] ?? 0) > time()
                 && !isset($GLOBALS['test_transients']['pmu_ia_trabajo_1_0123456789abcdef0123456789abcdef']));
+            check('trabajo IA: agenda limpieza del contexto vencido',
+                ($GLOBALS['test_cron'][0]['hook'] ?? '') === 'personalizador_pdf_ia_trabajo_expirar'
+                && ($GLOBALS['test_cron'][0]['args'] ?? []) === [1, '0123456789abcdef0123456789abcdef']);
             break;
         case 'ia_trabajo_inicio_cola_llena':
         case 'ia_trabajo_estado':
@@ -1039,6 +1043,10 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
             check('trabajo IA: rechaza y elimina contexto vencido',
                 is_array($json) && empty($json['success'])
                 && !isset($GLOBALS['test_options']['pmu_ia_trabajo_1_0123456789abcdef0123456789abcdef']));
+            break;
+        case 'ia_trabajo_expirar_cron':
+            check('trabajo IA: cron elimina contexto vencido',
+                !isset($GLOBALS['test_options']['pmu_ia_trabajo_1_0123456789abcdef0123456789abcdef']));
             break;
         case 'ia_nonce_assets':
             $localizado = (array)($GLOBALS['test_localizados']['personalizador-pdf#PersonalizadorPDF'] ?? []);
@@ -1168,7 +1176,7 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
                     && strpos((string)($resultado['detalle'] ?? ''), 'Mejora aplicada') !== false
                     && strpos((string)($resultado['detalle'] ?? ''), 'Alfa: Anime') !== false
                     && strpos((string)($resultado['detalle'] ?? ''), 'Eliminacion de fondo rechazada; se conserva la imagen original') !== false
-                    && strpos((string)($resultado['detalle'] ?? ''), 'Tiempo IA: 12,3 s') !== false
+                    && strpos((string)($resultado['detalle'] ?? ''), 'Tiempo IA: 00:02:46') !== false
                     && ($resultado['mime'] ?? '') === 'image/webp'
                     && substr((string)base64_decode((string)($resultado['imagen_base64'] ?? ''), true), 0, 4) === 'RIFF'
                     && substr((string)base64_decode((string)($resultado['imagen_base64'] ?? ''), true), 8, 4) === 'WEBP'
@@ -5180,6 +5188,13 @@ switch ($fase) {
         $p->handle_ia_trabajo_estado();
         break;
 
+    case 'ia_trabajo_expirar_cron':
+        $GLOBALS['test_options']['pmu_ia_trabajo_1_0123456789abcdef0123456789abcdef'] = [
+            '_expira' => time() - 1,
+        ];
+        $p->expirar_contexto_trabajo_ia_pc(1, '0123456789abcdef0123456789abcdef');
+        break;
+
     case 'ia_nonce_assets':
         $_GET['tab'] = 'test';
         $p->enqueue_assets('toplevel_page_personalizador-pdf');
@@ -5480,7 +5495,7 @@ switch ($fase) {
                         ],
                         ['tipo' => 'mejorar', 'estado' => 'aplicada', 'alfa' => 'anime'],
                     ],
-                    'duracion_ms' => 12345,
+                    'duracion_ms' => 165700,
                 ]),
             ] : [],
         ];
