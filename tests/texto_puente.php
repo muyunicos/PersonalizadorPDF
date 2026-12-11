@@ -202,6 +202,8 @@ function wp_send_json_success($d) { $GLOBALS['test_json'] = ['success' => true, 
 function wp_send_json_error($d) { $GLOBALS['test_json'] = ['success' => false, 'data' => $d]; exit; }
 function set_transient($k, $v, $e = 0) { $GLOBALS['test_transients'][$k] = $v; return true; }
 function get_transient($k) { return isset($GLOBALS['test_transients'][$k]) ? $GLOBALS['test_transients'][$k] : false; }
+function add_option($k, $v = '', $deprecated = '', $autoload = 'yes') { if (array_key_exists((string)$k, $GLOBALS['test_options'])) { return false; } $GLOBALS['test_options'][(string)$k] = $v; return true; }
+function delete_option($k) { unset($GLOBALS['test_options'][(string)$k]); return true; }
 function submit_button($t = '', $c = '', $n = '', $w = true) { echo '<button class="button">' . htmlspecialchars((string)$t) . '</button>'; }
 function esc_textarea($t) { return htmlspecialchars((string)$t, ENT_QUOTES, 'UTF-8'); }// Spec 030 (T009): biblioteca del comprador. La identidad lee la user meta de las
 // sesiones ligadas (`_pmu_sids`) y, con cuenta, pide sus pedidos a Woo.
@@ -1018,6 +1020,11 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
                 && ($config_ia['token'] ?? '') === 'test-pmu-ai-token-0123456789abcdef0123456789abcdef');
             break;
         case 'ia_trabajo_inicio':
+            $contexto = $GLOBALS['test_options']['pmu_ia_trabajo_1_0123456789abcdef0123456789abcdef'] ?? null;
+            check('trabajo IA: conserva contexto persistente para peticiones posteriores',
+                is_array($contexto) && (int)($contexto['_expira'] ?? 0) > time()
+                && !isset($GLOBALS['test_transients']['pmu_ia_trabajo_1_0123456789abcdef0123456789abcdef']));
+            break;
         case 'ia_trabajo_inicio_cola_llena':
         case 'ia_trabajo_estado':
         case 'ia_trabajo_cancelar':
@@ -1027,6 +1034,11 @@ register_shutdown_function(function () use ($fase, $testBase, $plugin, $base_adm
         case 'ia_trabajo_resultado_dimensiones_invalidas':
         case 'ia_trabajo_resultado_grande':
         case 'ia_trabajo_resultado_error_remoto':
+            break;
+        case 'ia_trabajo_contexto_vencido':
+            check('trabajo IA: rechaza y elimina contexto vencido',
+                is_array($json) && empty($json['success'])
+                && !isset($GLOBALS['test_options']['pmu_ia_trabajo_1_0123456789abcdef0123456789abcdef']));
             break;
         case 'ia_nonce_assets':
             $localizado = (array)($GLOBALS['test_localizados']['personalizador-pdf#PersonalizadorPDF'] ?? []);
@@ -2721,7 +2733,7 @@ function preparar_resultado_ia_test($testBase, $base, $estado, $respuestaResulta
         'url' => 'https://ai.loc.ar',
         'token' => 'test-pmu-ai-token-0123456789abcdef0123456789abcdef',
     ];
-    set_transient('pmu_ia_trabajo_1_' . $jobId, [
+    $GLOBALS['test_options']['pmu_ia_trabajo_1_' . $jobId] = [
         'es_pipeline' => true,
         'pipeline' => '',
         'es_inpainting' => true,
@@ -2730,7 +2742,8 @@ function preparar_resultado_ia_test($testBase, $base, $estado, $respuestaResulta
         'modo' => '',
         'ancho_entrada' => 16,
         'alto_entrada' => 12,
-    ], 1800);
+        '_expira' => time() + 1800,
+    ];
     $GLOBALS['test_remote_get_respuestas'] = [
         [
             'response' => ['code' => 200],
@@ -5154,6 +5167,19 @@ switch ($fase) {
         $p->handle_ia_trabajo_estado();
         break;
 
+    case 'ia_trabajo_contexto_vencido':
+        $_POST = [
+            'action' => 'personalizador_pdf_ia_trabajo_estado',
+            '_wpnonce' => 'nonce',
+            'job_id' => '0123456789abcdef0123456789abcdef',
+        ];
+        $_REQUEST = $_POST;
+        $GLOBALS['test_options']['pmu_ia_trabajo_1_0123456789abcdef0123456789abcdef'] = [
+            '_expira' => time() - 1,
+        ];
+        $p->handle_ia_trabajo_estado();
+        break;
+
     case 'ia_nonce_assets':
         $_GET['tab'] = 'test';
         $p->enqueue_assets('toplevel_page_personalizador-pdf');
@@ -5172,7 +5198,7 @@ switch ($fase) {
             'url' => 'https://ai.loc.ar',
             'token' => 'test-pmu-ai-token-0123456789abcdef0123456789abcdef',
         ];
-        set_transient('pmu_ia_trabajo_1_0123456789abcdef0123456789abcdef', [
+        $GLOBALS['test_options']['pmu_ia_trabajo_1_0123456789abcdef0123456789abcdef'] = [
             'es_pipeline' => false,
             'pipeline' => '',
             'es_inpainting' => false,
@@ -5181,7 +5207,8 @@ switch ($fase) {
             'modo' => 'foto',
             'ancho_entrada' => 16,
             'alto_entrada' => 12,
-        ], 1800);
+            '_expira' => time() + 1800,
+        ];
         $respuestaTrabajo = [
             'ok' => true,
             'job_id' => '0123456789abcdef0123456789abcdef',

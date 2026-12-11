@@ -216,7 +216,7 @@ async function main() {
         if (accion === 'personalizador_pdf_ia_trabajo_inicio') {
             return Promise.resolve({data: {job_id: '0123456789abcdef0123456789abcdef'}});
         }
-        return Promise.reject(new Error('La PC ya no reconoce este trabajo. Puede haberse reiniciado.'));
+        return Promise.reject(new Error('Este trabajo no pertenece a esta sesion del administrador o ya vencio.'));
     });
     noExiste.contexto.ejecutarTrabajoIA({}, {
         onError: mensaje => errorTerminal.push(mensaje),

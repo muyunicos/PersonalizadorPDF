@@ -2093,7 +2093,7 @@ jQuery(function ($) {
                     if (eventos.onPollError) {
                         eventos.onPollError(mensaje);
                     }
-                    if (/la pc ya no reconoce este trabajo|permiso denegado o sesion vencida|sesion puede haber vencido|redirigio la solicitud|respuesta que no es json/i.test(mensaje)) {
+                    if (/la pc ya no reconoce este trabajo|este trabajo no pertenece a esta sesion del administrador o ya vencio|permiso denegado o sesion vencida|sesion puede haber vencido|redirigio la solicitud|respuesta que no es json/i.test(mensaje)) {
                         if (eventos.onError) { eventos.onError(mensaje); }
                         finalizar();
                         return;

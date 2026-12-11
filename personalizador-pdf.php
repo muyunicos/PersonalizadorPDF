@@ -4535,10 +4535,13 @@ class Personalizador_PDF_Plugin
 
     private function contexto_trabajo_ia_pc(string $jobId): array
     {
-        $contexto = get_transient($this->clave_trabajo_ia_pc($jobId));
-        if (!is_array($contexto)) {
+        $clave = $this->clave_trabajo_ia_pc($jobId);
+        $contexto = get_option($clave, false);
+        if (!is_array($contexto) || (int)($contexto['_expira'] ?? 0) <= time()) {
+            delete_option($clave);
             $this->responder(false, [], 'Este trabajo no pertenece a esta sesion del administrador o ya vencio.');
         }
+        unset($contexto['_expira']);
         return $contexto;
     }
 
@@ -4591,8 +4594,9 @@ class Personalizador_PDF_Plugin
             'modo' => $entrada['modo'],
             'ancho_entrada' => $entrada['ancho_entrada'],
             'alto_entrada' => $entrada['alto_entrada'],
+            '_expira' => time() + 1800,
         ];
-        if (!set_transient($this->clave_trabajo_ia_pc($jobId), $contexto, 1800)) {
+        if (!add_option($this->clave_trabajo_ia_pc($jobId), $contexto, '', 'no')) {
             $cancelacion = wp_remote_post($entrada['base'] . '/jobs/' . rawurlencode($jobId) . '/cancel', [
                 'timeout' => 8,
                 'redirection' => 0,
@@ -4623,7 +4627,11 @@ class Personalizador_PDF_Plugin
             $this->responder(false, [], 'El identificador del trabajo no es valido.');
         }
         $this->contexto_trabajo_ia_pc($jobId);
-        $this->responder(true, $this->solicitar_estado_ia_pc($jobId));
+        $estado = $this->solicitar_estado_ia_pc($jobId);
+        if (in_array($estado['estado'], ['failed', 'cancelled'], true)) {
+            delete_option($this->clave_trabajo_ia_pc($jobId));
+        }
+        $this->responder(true, $estado);
     }
 
     public function handle_ia_trabajo_cancelar()
@@ -4634,7 +4642,11 @@ class Personalizador_PDF_Plugin
             $this->responder(false, [], 'El identificador del trabajo no es valido.');
         }
         $this->contexto_trabajo_ia_pc($jobId);
-        $this->responder(true, $this->solicitar_estado_ia_pc($jobId, true));
+        $estado = $this->solicitar_estado_ia_pc($jobId, true);
+        if (in_array($estado['estado'], ['failed', 'cancelled'], true)) {
+            delete_option($this->clave_trabajo_ia_pc($jobId));
+        }
+        $this->responder(true, $estado);
     }
 
     private function info_imagen_pc(string $bytes)
@@ -4731,6 +4743,7 @@ class Personalizador_PDF_Plugin
             $nombreSalida = 'prueba-pc-' . $nombreModo . '-' . $anchoSalida . 'x' . $altoSalida . '.webp';
             $detalle = 'Superresolucion ' . $modelo . ' recibida: ' . $anchoSalida . ' x ' . $altoSalida . ' px.';
         }
+        delete_option($this->clave_trabajo_ia_pc($jobId));
         $this->responder(true, [
             'imagen_base64' => base64_encode($salida),
             'nombre' => $nombreSalida,
