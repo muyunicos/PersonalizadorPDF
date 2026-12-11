@@ -6,7 +6,7 @@ jQuery(function ($) {
     var POST_URL = cfgGlobal.postUrl || 'admin-post.php';
     var NONCES = cfgGlobal.nonceAccion || {};
 
-    /* ============ 0. POST unico sin recarga (fetch + JSON o redirect) ============ */
+    /* ============ 0. POST unico sin recarga (fetch + JSON) ============ */
 
     /** Lee el mensaje de error de una respuesta JSON o HTTP. */
     function mensajeError(resp, json) {
@@ -18,9 +18,9 @@ jQuery(function ($) {
     /**
      * POST unico a admin-post.php: manda FormData con credentials same-origin
      * y resuelve {ok, data} sin recargar. Los arrays se envian como campos
-     * repetidos (igual que un POST nativo). Si la respuesta no es JSON (p.
-     * ej. un HTML de error del servidor), navega para que el usuario vea la
-     * causa. Acepta pares [[k,v]] o FormData ya armado (caso Procesar con blobs).
+     * repetidos (igual que un POST nativo). Rechaza respuestas no JSON para
+     * mantener el error en la consola. Acepta pares [[k,v]] o FormData ya
+     * armado (caso Procesar con blobs).
      */
     function pmuPost(action, campos, nonce, senal) {
         function agregar(fd, k, v) {
@@ -48,9 +48,10 @@ jQuery(function ($) {
             .then(function (resp) {
                 var ctype = (resp.headers.get('content-type') || '').toLowerCase();
                 if (ctype.indexOf('application/json') === -1) {
-                    // Fallback sin JS en el servidor: redirige como antes.
-                    window.location.href = resp.url || window.location.href;
-                    return { ok: true, data: {}, redirigido: true };
+                    var mensaje = resp.redirected
+                        ? 'El servidor redirigio la solicitud sin devolver JSON. La sesion puede haber vencido; recarga la pagina y reintenta.'
+                        : 'El servidor devolvio una respuesta que no es JSON (HTTP ' + resp.status + '). Revisa los errores PHP o del servidor.';
+                    throw new Error(mensaje);
                 }
                 return resp.json().then(function (json) {
                     if (!resp.ok || !json || json.success !== true) {
